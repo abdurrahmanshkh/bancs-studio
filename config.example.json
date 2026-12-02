@@ -1,0 +1,109 @@
+{
+  "mode": "simulation",
+  "enabled": [],
+  "storageApproved": false,
+  "retention": {
+    "schemaIndex": true,
+    "simulationSqlHistory": true
+  },
+  "servers": {
+    "d1be": {
+      "alias": "d1be",
+      "name": "D1 Backend",
+      "root": "/fns/d1/r",
+      "home": "/fns/d1/r/home",
+      "aliases": {
+        "home": "/fns/d1/r/home",
+        "src": "/fns/d1/r/src",
+        "sql": "/fns/d1/r/sql",
+        "mis": "/fns/d1/r/src/LIBRYMIS",
+        "pco": "/fns/d1/r/dbdb2/pco",
+        "card": "/fns/d1/r/inst/001/card",
+        "cat": "/fns/d1/r/cat",
+        "spool": "/fns/d1/r/inst/001/spool",
+        "out": "/fns/d1/r/inst/001/sysout",
+        "data": "/fns/d1/r/inst/001/data",
+        "file": "/fns/d1/r/inst/001/data/file"
+      },
+      "allowedRoots": [
+        "/fns/d1/r"
+      ],
+      "logRoots": [
+        "/fns/d1/r/inst/001/spool",
+        "/fns/d1/r/inst/001/sysout"
+      ],
+      "timeoutMs": 15000,
+      "maxBytes": 4194304,
+      "profile": "none",
+      "transfer": "sftp"
+    },
+    "d2be": {
+      "alias": "d2be",
+      "name": "D2 Backend",
+      "root": "/fns/d2/r",
+      "home": "/fns/d2/r/home",
+      "aliases": {
+        "home": "/fns/d2/r/home",
+        "src": "/fns/d2/r/src",
+        "sql": "/fns/d2/r/sql",
+        "mis": "/fns/d2/r/src/LIBRYMIS",
+        "pco": "/fns/d2/r/dbdb2/pco",
+        "card": "/fns/d2/r/inst/001/card",
+        "cat": "/fns/d2/r/cat",
+        "spool": "/fns/d2/r/inst/001/spool",
+        "out": "/fns/d2/r/inst/001/sysout",
+        "data": "/fns/d2/r/inst/001/data",
+        "file": "/fns/d2/r/inst/001/data/file"
+      },
+      "allowedRoots": [
+        "/fns/d2/r"
+      ],
+      "logRoots": [
+        "/fns/d2/r/inst/001/spool",
+        "/fns/d2/r/inst/001/sysout"
+      ],
+      "timeoutMs": 15000,
+      "maxBytes": 4194304,
+      "profile": "none",
+      "transfer": "sftp"
+    },
+    "d1fe": {
+      "alias": "d1fe",
+      "name": "D1 Frontend",
+      "root": "/fns/d1/frontend",
+      "home": "/fns/d1/frontend",
+      "aliases": {
+        "home": "/fns/d1/frontend"
+      },
+      "allowedRoots": [
+        "/fns/d1/frontend"
+      ],
+      "logRoots": [
+        "/fns/d1/frontend/logs"
+      ],
+      "timeoutMs": 15000,
+      "maxBytes": 4194304,
+      "profile": "none",
+      "transfer": "sftp"
+    },
+    "d2fe": {
+      "alias": "d2fe",
+      "name": "D2 Frontend",
+      "root": "/fns/d2/frontend",
+      "home": "/fns/d2/frontend",
+      "aliases": {
+        "home": "/fns/d2/frontend"
+      },
+      "allowedRoots": [
+        "/fns/d2/frontend"
+      ],
+      "logRoots": [
+        "/fns/d2/frontend/logs"
+      ],
+      "timeoutMs": 15000,
+      "maxBytes": 4194304,
+      "profile": "none",
+      "transfer": "sftp"
+    }
+  }
+}

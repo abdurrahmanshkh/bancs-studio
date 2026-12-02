@@ -1,0 +1,67 @@
+.query-tabs,
+.result-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+}
+
+.query-tabs {
+  border-bottom: 1px solid var(--line, #273344);
+}
+
+.result-tools input {
+  min-width: 130px;
+}
+
+.result-column {
+  resize: horizontal;
+  overflow: auto;
+  min-width: 56px;
+  padding-right: 8px;
+}
+
+.result-column button {
+  color: inherit;
+  font: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ddl-table {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line, #273344);
+}
+
+.ddl-table dl > div {
+  margin: 6px 0;
+}
+
+.ddl-table dd {
+  margin-inline-start: 0;
+}
+
+.batch-preview {
+  overflow: auto;
+  max-height: 220px;
+  padding: 10px;
+  border: 1px solid var(--line, #273344);
+}
+
+.log-tools {
+  flex-wrap: wrap;
+}
+
+.log-tools .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.output-pane.wrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
