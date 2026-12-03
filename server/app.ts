@@ -13,6 +13,7 @@ import { Operations } from './operations.js';
 import { resolveRemotePath, translateRemotePath } from './paths.js';
 import { OpenSshAdapter, SimulationAdapter } from './remote.js';
 import type { RemoteAdapter, RemoteListing } from './remote.js';
+import type { SshTransport } from './openssh.js';
 import { clientSecurity } from './session.js';
 import { Settings } from './settings.js';
 import { decodeSource } from './source.js';
@@ -44,7 +45,7 @@ const operationInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('sql'), server: serverId, sql: queryText }).strict(),
 ]);
 
-export async function createStudio(settings: Settings, host: string) {
+export async function createStudio(settings: Settings, host: string, transport?: SshTransport) {
   const app = express();
   app.disable('x-powered-by');
   const http = createServer(app);
@@ -71,9 +72,9 @@ export async function createStudio(settings: Settings, host: string) {
     }
   };
   const config = settings.current;
-  const adapter: RemoteAdapter = config().mode === 'simulation'
+  let adapter: RemoteAdapter = config().mode === 'simulation'
     ? new SimulationAdapter(config(), join(settings.vault, 'simulation'))
-    : new OpenSshAdapter(config(), undefined, () => config().storageApproved);
+    : new OpenSshAdapter(config(), transport, () => config().storageApproved);
   const workspace = new Workspace(settings.vault, config, () => adapter, emit);
   await workspace.init();
   const operations = new Operations(settings.vault, config, () => adapter, emit);
@@ -89,35 +90,69 @@ export async function createStudio(settings: Settings, host: string) {
   }
   const pathOf = (input: z.infer<typeof serverPath>) => resolveRemotePath(config().servers[input.server], input.path, input.base);
   app.use(security.router);
+  let switching = false;
+  let activeRequests = 0;
+  let generation = 0;
+  app.use('/api', (_req, res, next) => { res.locals.generation = generation; next(); });
   app.use('/api', express.json({ limit: '20mb' }));
-  app.get('/api/config', (_req, res) => res.json(settings.describe()));
-  app.post('/api/config', async (req, res) => {
+  app.use('/api', (_req, res, next) => {
+    if (switching || res.locals.generation !== generation) throw new AppError('The environment is switching. Retry in a moment.', 409);
+    next();
+  });
+  function route(method: 'get' | 'post', path: string, handler: (req: Request, res: Response) => unknown) {
+    app[method](path, async (req, res) => {
+      activeRequests++;
+      try { await handler(req, res); } finally { activeRequests--; }
+    });
+  }
+  app.post('/api/environment', async (req, res) => {
+    const { environment } = z.object({ environment: z.enum(['simulation', 'd1be']) }).strict().parse(req.body);
+    if (activeRequests || operations.busy) throw new AppError('An operation is in progress. Switch environments when it finishes.', 409);
+    switching = true;
+    try {
+      const live = environment === 'd1be';
+      const preset = settings.editingPreset(live);
+      const next = live ? new OpenSshAdapter(preset, transport) : new SimulationAdapter(preset, join(settings.vault, 'simulation'));
+      const source = preset.servers.d1be.aliases.src ?? preset.servers.d1be.home;
+      const listing = live ? await next.list('d1be', source) : null;
+      await settings.activate(preset);
+      adapter = live ? new OpenSshAdapter(preset, transport, () => config().storageApproved) : next;
+      directoryCache.clear();
+      if (listing) directoryCache.set('d1be:' + source, { value: listing, time: Date.now() });
+      generation++;
+      security.refreshTokens();
+      res.json(settings.describe());
+      emit({ type: 'CONFIG_UPDATED', environmentChanged: true });
+    } finally { switching = false; }
+  });
+  route('get', '/api/config', (_req, res) => res.json(settings.describe()));
+  route('post', '/api/config', async (req, res) => {
     res.json(await settings.update(settingsSchema.parse(req.body)));
     emit({ type: 'CONFIG_UPDATED' });
   });
-  app.post('/api/config/aliases', async (req, res) => {
+  route('post', '/api/config/aliases', async (req, res) => {
     res.json(await settings.updateAlias(customAliasSchema.parse(req.body)));
     emit({ type: 'CONFIG_UPDATED' });
   });
-  app.post('/api/simulation/scenario', (req, res) => {
+  route('post', '/api/simulation/scenario', (req, res) => {
     if (!(adapter instanceof SimulationAdapter)) throw new AppError('Scenarios are available only in simulation mode.', 403);
     const { scenario } = z.object({ scenario: z.enum(simulationFailures) }).strict().parse(req.body);
     adapter.failNext(scenario);
     res.json({ scenario });
   });
-  app.post('/api/config/disable-live', async (_req, res) => {
+  route('post', '/api/config/disable-live', async (_req, res) => {
     res.json(await settings.update({ mode: 'simulation', enabled: [], storageApproved: false }, true));
     emit({ type: 'CONFIG_UPDATED' });
   });
-  app.post('/api/vault/clear-cache', async (req, res) => {
+  route('post', '/api/vault/clear-cache', async (req, res) => {
     const { server, scope } = z.object({ server: serverId, scope: z.enum(['explorer', 'schema', 'query-history']) }).strict().parse(req.body);
     if (scope === 'schema') await operations.schema.clear(server);
     else if (scope === 'query-history') operations.clearQueryHistory();
     else for (const key of directoryCache.keys()) if (key.startsWith(server + ':')) directoryCache.delete(key);
     res.json({ cleared: scope, server });
   });
-  app.get('/api/diagnostics/local', async (_req, res) => res.json(await localTools(settings.vault, config().codePath)));
-  app.post('/api/diagnostics/remote', async (req, res) => {
+  route('get', '/api/diagnostics/local', async (_req, res) => res.json(await localTools(settings.vault, config().codePath)));
+  route('post', '/api/diagnostics/remote', async (req, res) => {
     const { server } = z.object({ server: serverId }).strict().parse(req.body);
     requireCapability(config(), server, 'remote.list');
     const diagnostics = await bounded(() => adapter.diagnostics(server));
@@ -125,7 +160,7 @@ export async function createStudio(settings: Settings, host: string) {
     res.json(diagnostics);
   });
 
-  app.post('/api/files/list', async (req, res) => {
+  route('post', '/api/files/list', async (req, res) => {
     const input = serverPath.extend({ refresh: z.boolean().optional() }).parse(req.body);
     requireCapability(config(), input.server, 'remote.list');
     const path = pathOf(input);
@@ -146,7 +181,7 @@ export async function createStudio(settings: Settings, host: string) {
       res.json({ ...cache.value, cached: true, stale: true, observedAt: cache.time });
     }
   });
-  app.post('/api/files/read', async (req, res) => {
+  route('post', '/api/files/read', async (req, res) => {
     const input = serverPath.extend({ encoding: encoding.optional(), offset: z.number().int().nonnegative().optional() }).parse(req.body);
     requireCapability(config(), input.server, 'remote.read');
     const value = await bounded(() => adapter.read(input.server, pathOf(input), { offset: input.offset, limit: 512 * 1024 }));
@@ -155,14 +190,14 @@ export async function createStudio(settings: Settings, host: string) {
     catch (error) { if (!(error instanceof AppError)) throw error; }
     res.json({ entry: value.entry, truncated: value.truncated, source });
   });
-  app.post('/api/files/download', async (req, res) => {
+  route('post', '/api/files/download', async (req, res) => {
     const input = serverPath.parse(req.body);
     requireCapability(config(), input.server, 'remote.download');
     const value = await bounded(() => adapter.read(input.server, pathOf(input)));
     if (value.truncated) throw new AppError('The file exceeds the configured transfer limit.', 413);
     res.attachment(value.entry.name).type('application/octet-stream').send(value.bytes);
   });
-  app.post('/api/files/search', async (req, res) => {
+  route('post', '/api/files/search', async (req, res) => {
     const input = serverPath.extend({ text: z.string().min(1).max(300), kind: z.enum(['name', 'content']),
       caseSensitive: z.boolean().optional(), wholeWord: z.boolean().optional(), regex: z.boolean().optional(),
       extensions: z.array(z.string().max(12)).max(12).optional(),
@@ -172,7 +207,7 @@ export async function createStudio(settings: Settings, host: string) {
     res.on('close', () => controller.abort());
     res.json(await bounded(() => adapter.search(input.server, pathOf(input), { ...input, limit: 160 }, controller.signal), true));
   });
-  app.post('/api/files/compare', async (req, res) => {
+  route('post', '/api/files/compare', async (req, res) => {
     const input = serverPath.parse(req.body);
     const target = input.server === 'd1be' ? 'd2be' : 'd1be';
     requireCapability(config(), input.server, 'remote.list');
@@ -223,42 +258,42 @@ export async function createStudio(settings: Settings, host: string) {
       rightText: decodeSource(right.bytes).text, equal: digest(left.bytes) === digest(right.bytes) });
   });
 
-  app.get('/api/workspace', async (_req, res) => res.json(await workspace.list()));
-  app.post('/api/workspace/checkout', async (req, res) => {
+  route('get', '/api/workspace', async (_req, res) => res.json(await workspace.list()));
+  route('post', '/api/workspace/checkout', async (req, res) => {
     const input = serverPath.extend({
       encoding: encoding.optional(), changeSetId: identifier.optional(), profile: sourceProfile.optional(), open: z.boolean().optional(),
     }).parse(req.body);
     res.json(await bounded(() => workspace.checkout(input.server, pathOf(input), input)));
   });
-  app.post('/api/workspace/detail', async (req, res) => {
+  route('post', '/api/workspace/detail', async (req, res) => {
     const { id, fresh } = z.object({ id: identifier, fresh: z.boolean().optional() }).strict().parse(req.body);
     res.json(await (fresh ? bounded(() => workspace.detail(id, true)) : workspace.detail(id)));
   });
-  app.post('/api/workspace/save', async (req, res) => {
+  route('post', '/api/workspace/save', async (req, res) => {
     const input = z.object({ id: identifier, text: editText, expectedHash: hash, normalizeLf: z.boolean().optional() }).strict().parse(req.body);
     res.json(await workspace.save(input.id, input.text, input.expectedHash, input.normalizeLf));
   });
-  app.post('/api/workspace/open', async (req, res) => {
+  route('post', '/api/workspace/open', async (req, res) => {
     const input = z.object({ id: identifier, line: z.number().int().positive().optional(), column: z.number().int().positive().optional() }).strict().parse(req.body);
     res.json(await workspace.open(input.id, input.line, input.column));
   });
-  app.post('/api/workspace/open-folder', async (_req, res) => {
+  route('post', '/api/workspace/open-folder', async (_req, res) => {
     res.json(await workspace.openWorkspace());
   });
-  app.post('/api/workspace/open-diff', async (req, res) => {
+  route('post', '/api/workspace/open-diff', async (req, res) => {
     const input = workspaceDiffInput.parse(req.body);
     res.json(await bounded(() => workspace.openDiff(input.id, input.mode, input.leftRevision, input.rightRevision)));
   });
-  app.post('/api/workspace/diff', async (req, res) => {
+  route('post', '/api/workspace/diff', async (req, res) => {
     const input = workspaceDiffInput.parse(req.body);
     res.json(await bounded(() => workspace.diff(input.id, input.mode, input.leftRevision, input.rightRevision)));
   });
-  app.post('/api/push/prepare', async (req, res) => {
+  route('post', '/api/push/prepare', async (req, res) => {
     const input = z.object({ id: identifier, description: z.string().min(1).max(500), changeSetId: identifier.optional(),
       normalizeLf: z.boolean().optional(), rollbackRevision: identifier.optional() }).strict().parse(req.body);
     res.json(await bounded(() => workspace.review(input.id, input)));
   });
-  app.post('/api/push/confirm', async (req, res) => {
+  route('post', '/api/push/confirm', async (req, res) => {
     const { token } = z.object({ token: hash }).strict().parse(req.body);
     try {
       res.json(await bounded(() => workspace.confirm(token)));
@@ -266,12 +301,12 @@ export async function createStudio(settings: Settings, host: string) {
       directoryCache.clear();
     }
   });
-  app.post('/api/push/queue/prepare', async (req, res) => {
+  route('post', '/api/push/queue/prepare', async (req, res) => {
     const input = z.object({ ids: z.array(hash).min(1).max(10), description: z.string().min(1).max(500),
       changeSetId: identifier.optional(), normalizeLf: z.boolean().optional() }).strict().parse(req.body);
     res.json(await bounded(() => workspace.reviewQueue(input.ids, input), true));
   });
-  app.post('/api/push/queue/confirm', async (req, res) => {
+  route('post', '/api/push/queue/confirm', async (req, res) => {
     const { token } = z.object({ token: hash }).strict().parse(req.body);
     try {
       res.json(await bounded(() => workspace.confirmQueue(token), true));
@@ -279,86 +314,86 @@ export async function createStudio(settings: Settings, host: string) {
       directoryCache.clear();
     }
   });
-  app.get('/api/recovery', async (_req, res) => res.json(await workspace.operations()));
-  app.post('/api/recovery', async (req, res) => {
+  route('get', '/api/recovery', async (_req, res) => res.json(await workspace.operations()));
+  route('post', '/api/recovery', async (req, res) => {
     const { id } = z.object({ id: identifier }).strict().parse(req.body);
     res.json(await bounded(() => workspace.reconcile(id)));
   });
-  app.get('/api/history', async (req, res) => res.json(await workspace.history(identifier.optional().parse(req.query.id))));
-  app.post('/api/history/restore', async (req, res) => {
+  route('get', '/api/history', async (req, res) => res.json(await workspace.history(identifier.optional().parse(req.query.id))));
+  route('post', '/api/history/restore', async (req, res) => {
     const input = z.object({ id: identifier, revision: identifier, expectedHash: hash.nullable() }).strict().parse(req.body);
     res.json(await workspace.restore(input.id, input.revision, input.expectedHash));
   });
-  app.post('/api/workspace/merge', async (req, res) => {
+  route('post', '/api/workspace/merge', async (req, res) => {
     const { id } = z.object({ id: identifier }).strict().parse(req.body);
     res.json(await bounded(() => workspace.previewMerge(id)));
   });
-  app.post('/api/workspace/rebase', async (req, res) => {
+  route('post', '/api/workspace/rebase', async (req, res) => {
     const input = z.object({ id: identifier, remoteHash: hash, localHash: hash, text: editText }).strict().parse(req.body);
     res.json(await bounded(() => workspace.rebase(input.id, input)));
   });
-  app.post('/api/workspace/tag', async (req, res) => {
+  route('post', '/api/workspace/tag', async (req, res) => {
     const input = z.object({ id: identifier, tag: z.string().min(1).max(8),
       lines: z.array(z.number().int().positive()).max(1000).optional(), expectedHash: hash.optional() }).strict().parse(req.body);
     res.json(await (input.expectedHash ? workspace.applyTag(input.id, input.tag, input.lines, input.expectedHash)
       : workspace.previewTag(input.id, input.tag, input.lines)));
   });
-  app.get('/api/changesets', async (_req, res) => res.json(await workspace.listChangeSets()));
-  app.post('/api/changesets', async (req, res) => {
+  route('get', '/api/changesets', async (_req, res) => res.json(await workspace.listChangeSets()));
+  route('post', '/api/changesets', async (req, res) => {
     const input = z.object({ id: identifier.optional(), name: z.string().min(1).max(120),
       description: z.string().max(4000).optional(), ticket: z.string().max(120).optional(),
       notes: z.string().max(4000).optional(), fileIds: z.array(identifier).max(1000).optional(), archived: z.boolean().optional() }).strict().parse(req.body);
     res.json(await workspace.updateChangeSet(input));
   });
 
-  app.get('/api/operations', async (_req, res) => res.json(await operations.list()));
-  app.get('/api/operations/:id', async (req, res) => res.json(await operations.get(identifier.parse(req.params.id))));
-  app.post('/api/operations/start', async (req, res) => res.json(await operations.start(operationInput.parse(req.body))));
-  app.post('/api/operations/prepare', async (req, res) => res.json(await bounded(() => operations.prepare(operationInput.parse(req.body)))));
-  app.post('/api/operations/confirm', async (req, res) => {
+  route('get', '/api/operations', async (_req, res) => res.json(await operations.list()));
+  route('get', '/api/operations/:id', async (req, res) => res.json(await operations.get(identifier.parse(req.params.id))));
+  route('post', '/api/operations/start', async (req, res) => res.json(await operations.start(operationInput.parse(req.body))));
+  route('post', '/api/operations/prepare', async (req, res) => res.json(await bounded(() => operations.prepare(operationInput.parse(req.body)))));
+  route('post', '/api/operations/confirm', async (req, res) => {
     const { token, phrase } = z.object({ token: identifier, phrase: z.string().max(500) }).strict().parse(req.body);
     res.json(await operations.confirm(token, phrase));
   });
-  app.post('/api/operations/cancel', async (req, res) => {
+  route('post', '/api/operations/cancel', async (req, res) => {
     const { id } = z.object({ id: identifier }).strict().parse(req.body);
     res.json(await operations.cancel(id) ?? { cancelled: true });
   });
-  app.post('/api/operations/acknowledge', async (req, res) => {
+  route('post', '/api/operations/acknowledge', async (req, res) => {
     const { id, reason } = z.object({ id: identifier, reason: z.string().min(1).max(500) }).strict().parse(req.body);
     res.json(await operations.acknowledge(id, reason));
   });
-  app.post('/api/batch', async (req, res) => {
+  route('post', '/api/batch', async (req, res) => {
     const { server } = z.object({ server: serverId }).strict().parse(req.body);
     res.json(await bounded(() => operations.jobs(server)));
   });
-  app.post('/api/logs', async (req, res) => {
+  route('post', '/api/logs', async (req, res) => {
     const input = serverPath.extend({ lines: z.number().int().positive().max(2000).optional(),
       direction: z.enum(['head', 'tail']).optional() }).parse(req.body);
     res.json(await bounded(() => operations.logs(input.server, pathOf(input), input)));
   });
-  app.post('/api/schema/list', async (req, res) => {
+  route('post', '/api/schema/list', async (req, res) => {
     const { server } = z.object({ server: serverId }).strict().parse(req.body);
     res.json(await operations.schema.list(server));
   });
-  app.post('/api/schema/sync', async (req, res) => {
+  route('post', '/api/schema/sync', async (req, res) => {
     const { server } = z.object({ server: serverId }).strict().parse(req.body);
     res.json(await bounded(() => operations.schema.sync(server), true));
   });
-  app.post('/api/schema/ddl', async (req, res) => {
+  route('post', '/api/schema/ddl', async (req, res) => {
     const input = serverPath.parse(req.body);
     res.json(await bounded(() => operations.schema.ddl(input.server, pathOf(input))));
   });
-  app.get('/api/sql/favourites', async (_req, res) => res.json(await operations.favourites.list()));
-  app.post('/api/sql/favourites', async (req, res) => {
+  route('get', '/api/sql/favourites', async (_req, res) => res.json(await operations.favourites.list()));
+  route('post', '/api/sql/favourites', async (req, res) => {
     const input = z.object({ name: z.string().min(1).max(120), sql: queryText, id: identifier.optional(), category: z.string().max(80).optional() }).strict().parse(req.body);
     res.json(await operations.favourites.save(input));
   });
-  app.post('/api/sql/favourites/remove', async (req, res) => {
+  route('post', '/api/sql/favourites/remove', async (req, res) => {
     const { id } = z.object({ id: identifier }).strict().parse(req.body);
     await operations.favourites.remove(id);
     res.json({ removed: true });
   });
-  app.get('/api/sql/history', (_req, res) => res.json(operations.queryHistory));
+  route('get', '/api/sql/history', (_req, res) => res.json(operations.queryHistory));
   app.use('/api', (_req, _res, next) => next(new AppError('Endpoint unavailable.', 404, 'NOT_FOUND')));
   return { app, http, launchSecret: security.secret, workspace, close: async () => {
     for (const socket of webSocket.clients) socket.terminate();

@@ -4,7 +4,7 @@ The classifications describe this workspace build. Live capability flags and han
 
 | Area | Simulation and automated coverage | Live support or open work |
 | --- | --- | --- |
-| Local session and vault | Loopback-only HTTP, one-time launch authentication, cookie, Origin, Host and CSRF checks, WebSocket upgrade enforcement, one writer, atomic manifests and JSONL journals | Windows vault ACLs are the operator's responsibility. Stale lock removal is manual after process verification. |
+| Local session and vault | Loopback-only HTTP, one-time launch authentication, cookie, Origin, Host and CSRF checks, WebSocket upgrade enforcement, one writer, atomic manifests and JSONL journals | Windows vault ACLs are the operator's responsibility. Windows releases the named pipe on process exit. Abandoned lock files are recovered at startup. |
 | Connectivity and diagnostics | Four synthetic targets, tool detection, utility and session diagnostics, failure injection | Windows OpenSSH alias reuse with strict host checking, noninteractive SSH and a GNU/Linux read protocol. Site compatibility remains unverified. |
 | Explorer and search | Aliases, allowed-root checks, bounded navigation and previews, filename/content search, exact downloads and D1/D2 comparison | Directory cache is process-local. Searches are bounded. Directory byte comparisons cover up to 24 same-size entries of at most 128 KiB each per request. |
 | Workspace and VS Code | D1 checkout, browser edit, stable watcher, native open/folder/diff argument tests, protected local paths and byte-exact baselines | Opening VS Code requires the installed CLI. Browser editing is disabled for sources with mixed line endings. |

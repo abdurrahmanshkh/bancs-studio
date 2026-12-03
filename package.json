@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "tsx watch server/index.ts --dev --open",
     "build": "vite build && tsc -p tsconfig.server.json",
+    "package:office": "npm run build && node scripts/package-office.mjs",
     "start": "node dist/server/index.js --open",
     "test": "vitest run",
     "test:watch": "vitest",

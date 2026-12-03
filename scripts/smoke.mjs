@@ -30,7 +30,10 @@ try {
   const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const origin = `http://${host}`;
-  studio = await createStudio(await Settings.load(path), host);
+  studio = await createStudio(await Settings.load(path), host, async () => ({
+    exitCode: 0, stdout: Buffer.from(['f', '10', '1700000000', '640', '1000', '1000', '1', 'SWITCH-TEST.cbl', 'V', ''].join('\0')),
+    stderr: Buffer.alloc(0), truncated: false,
+  }));
   closeFrontend = await mountFrontend(studio.app, process.env.BANCS_TEST_DEV === '1', path);
   studio.app.use(apiErrors);
   await new Promise(resolve => studio.http.listen(port, '127.0.0.1', resolve));
@@ -46,7 +49,8 @@ try {
     else { blocked.push(url); await route.abort(); }
   });
   await page.goto(`${origin}/#launch=${studio.launchSecret}`);
-  await page.getByText('Simulation', { exact: true }).waitFor();
+  await page.getByRole('combobox', { name: 'Environment' }).waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Environment' }).inputValue(), 'simulation');
   await page.locator('.view-lines').getByText('IDENTIFICATION', { exact: false }).first().waitFor();
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1366);
@@ -102,6 +106,15 @@ try {
   await page.locator('.monaco-diff-editor').waitFor();
   await page.setViewportSize({ width: 1920, height: 1080 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1920);
+  const environment = page.getByRole('combobox', { name: 'Environment' });
+  page.on('dialog', dialog => dialog.accept());
+  await environment.selectOption('d1be');
+  await page.getByRole('button', { name: 'SWITCH-TEST.cbl', exact: true }).waitFor();
+  assert.equal(await environment.inputValue(), 'd1be');
+  assert.equal(await page.getByRole('combobox', { name: 'Active server' }).inputValue(), 'd1be');
+  await environment.selectOption('simulation');
+  await page.getByRole('button', { name: 'Checkout', exact: true }).waitFor();
+  assert.equal(await environment.inputValue(), 'simulation');
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
   console.info('Edge smoke passed: authenticated launch, Monaco, checkout/edit/push, compiler, DB2 and DDL, CAT outputs, and D2 comparison at both laptop sizes.');

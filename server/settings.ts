@@ -9,7 +9,7 @@ export class Settings {
   private disabled = false;
   private writes = Promise.resolve();
 
-  private constructor(readonly vault: string, private readonly active: Config, private pending: Config) {}
+  private constructor(readonly vault: string, private active: Config, private pending: Config) {}
 
   static async load(vault: string): Promise<Settings> {
     const path = join(vault, 'config.json');
@@ -45,6 +45,19 @@ export class Settings {
     this.writes = save;
     await save;
     return this.describe();
+  }
+
+  editingPreset(live: boolean): Config {
+    return { ...this.active, mode: live ? 'development' : 'simulation', storageApproved: live,
+      enabled: live ? ['remote.list', 'remote.read', 'remote.search', 'workspace.checkout', 'workspace.edit'] : [] };
+  }
+
+  async activate(preset: Config) {
+    // Preserve separately staged server profiles and retention preferences.
+    const hadPending = this.pending !== this.active;
+    await this.save(previous => ({ ...previous, mode: preset.mode, enabled: preset.enabled, storageApproved: preset.storageApproved }));
+    this.active = hadPending ? preset : this.pending;
+    this.disabled = false;
   }
 
   async update(input: z.infer<typeof settingsSchema>, emergency = false) {

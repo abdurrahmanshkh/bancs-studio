@@ -4,6 +4,10 @@ BaNCS Studio is a Windows-first, local developer workbench for BaNCS source, DB2
 
 ## Start on Windows
 
+For the office laptop, extract **BaNCS-Studio-Windows.zip** and double-click **Start BaNCS Studio.cmd**. In the top bar, select **Live D1 editing**, approve local checkout, then open a source file and choose **Edit working copy**. Studio connects using your existing Windows SSH alias `d1be` and opens `/fns/d1/r/src`. **Save local** saves the checked-out copy on the laptop. Publishing changes back to the shared server remains gated.
+
+To prepare a new ZIP on the development laptop, run `npm.cmd run package:office` after installing dependencies. Transfer the ZIP from `dist` through your approved office channel. It includes the built application and its runtime packages. The office laptop needs Node.js and its configured OpenSSH client.
+
 Install dependencies through your approved npm registry on a machine with compatible Node.js. Testing used Node.js 22.18.0, npm 11.8.0, and the installed Microsoft Edge.
 
 ```powershell

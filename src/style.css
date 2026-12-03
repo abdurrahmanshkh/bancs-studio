@@ -54,6 +54,8 @@ svg { flex-shrink: 0; }
 kbd { font: 10px var(--mono); letter-spacing: .25px; color: #9caec4; }
 .mode { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; white-space: nowrap; background: #162532; color: #a4e4f4; padding: 6px 9px; border: 1px solid #294457; border-radius: 4px; font-size: 11px; font-weight: 650; }
 .mode.sim { background: #30271b; color: #f5c372; border-color: #574024; }
+.environment-select select { color: inherit; background: transparent; border: 0; font: inherit; cursor: pointer; padding: 0 2px; }
+.environment-select option { color: var(--bright); background: var(--surface); }
 .mode i, .status i, .console-meta i, .tree-item i { background: currentColor; width: 6px; height: 6px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 .quickbar { display: flex; align-items: center; min-height: 39px; padding: 0 14px; gap: 5px; background: #0d1421; border-bottom: 1px solid var(--border); overflow-x: auto; flex-shrink: 0; }
 .quicklabel { color: #9aacbf; display: inline-flex; align-items: center; gap: 7px; margin-right: 8px; font-size: 11px; white-space: nowrap; }

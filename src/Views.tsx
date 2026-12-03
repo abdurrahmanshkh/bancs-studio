@@ -421,6 +421,8 @@ export function SettingsView({ settings, server, run, update }: ServerProps & { 
     <div className="module-head"><Shield size={19} /><h1>Settings & Diagnostics</h1><span className="target">{modeNames[settings.mode]}</span></div>
     <div className="settings-body">
       <section className="form-section"><h2>Local setup</h2><dl><dt>Vault</dt><dd className="mono">{settings.vault}</dd><dt>Trusted configuration</dt><dd className="mono">{settings.vault}\config.json</dd></dl>
+        <p>Use the Environment selector in the top bar to open Live D1 editing.</p>
+        <details><summary>Advanced startup settings</summary>
         <form className="stack" onSubmit={event => { event.preventDefault(); void run(async () => update(await api<SettingsData>('/config', form))); }}>
           <label>Operating mode<select value={form.mode} onChange={event => setForm({ ...form, mode: event.target.value as SettingsData['mode'] })}>
             {modes.map(mode => <option key={mode} value={mode}>{modeNames[mode]}</option>)}</select></label>
@@ -438,6 +440,7 @@ export function SettingsView({ settings, server, run, update }: ServerProps & { 
           <div className="row"><button className="action primary-action" type="submit" disabled={form.mode !== 'simulation' && !form.storageApproved}>Save for next launch</button>
             {settings.requiresRestart && <span className="warning">Restart to apply these settings.</span>}</div>
         </form>
+        </details>
         {settings.mode !== 'simulation' && <Action icon={Shield} className="danger" disabled={settings.disabled} onClick={() => void run(async () => update(await api<SettingsData>('/config/disable-live', {})))}>Disable live access</Action>}
         <div className="form-section">
           <h2>Directory shortcuts · {server.toUpperCase()}</h2>

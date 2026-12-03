@@ -8,7 +8,7 @@
 | Loopback port is occupied | Set `BANCS_PORT` to an approved free port between 1024 and 65535 in the same PowerShell session and launch again. |
 | Startup reports an invalid configuration | Review the generated `config.json` structure in the selected vault. Check all four server IDs, absolute POSIX roots, approved SSH alias names and JSON escaping. |
 | A saved Settings change does not take effect | Stop and relaunch the app. Settings writes the pending mode and capabilities to the vault configuration. |
-| Vault is locked or a working copy cannot be written | Confirm an existing instance has stopped. Follow the stale-lock procedure in [Windows setup](WINDOWS_SETUP.md) if needed. Check the exact vault path, account write permissions and free disk space. Use a shorter approved local vault path if Windows rejects long paths. |
+| Vault is locked or a working copy cannot be written | Confirm an existing instance has stopped. Start Studio again after the previous process exits. Abandoned locks are recovered automatically. Check the exact vault path, account write permissions and free disk space. Use a shorter approved local vault path if Windows rejects long paths. |
 | VS Code does not open | Run `npm.cmd run diagnostics`. Ensure the approved VS Code installation provides `code.cmd`, or set `codePath` to its absolute `Code.exe` path in the vault configuration and relaunch. |
 
 ## SSH and file inspection

@@ -1,4 +1,7 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import type { SshTransport } from '../server/openssh.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -11,9 +14,9 @@ import { lockVault } from '../server/vault.js';
 const host = '127.0.0.1:4173';
 const origin = `http://${host}`;
 
-async function setup() {
+async function setup(transport?: SshTransport) {
   const vault = await mkdtemp(join(tmpdir(), 'bancs-api-'));
-  const studio = await createStudio(await Settings.load(vault), host);
+  const studio = await createStudio(await Settings.load(vault), host, transport);
   studio.app.use(apiErrors);
   const http = request(studio.app);
   return {
@@ -36,6 +39,55 @@ async function setup() {
 }
 
 describe('authenticated loopback API', () => {
+  test('switches to the existing D1 alias, checks out and edits its source, and restores simulation', async () => {
+    const file = Buffer.from('       IDENTIFICATION DIVISION.\n');
+    const fields = (...values: string[]) => Buffer.from(values.join('\0') + '\0');
+    let available = false;
+    const context = await setup(async ({ argv }) => {
+      expect(argv.at(-2)).toBe('d1be');
+      const list = argv.at(-1)!.includes('find -H');
+      return { exitCode: available ? 0 : 255, stderr: Buffer.from(available ? '' : 'Permission denied'), truncated: false,
+        stdout: list ? fields('f', String(file.length), '1700000000', '640', '1000', '1000', '1', 'OFFICE.cbl', 'V')
+          : Buffer.concat([fields('81a0', String(file.length), '1700000000', '640', '1000', '1000', '1'), file]) };
+    });
+    try {
+      const { post, get, cookie } = await context.login();
+      await post('/api/environment', { environment: 'd1be' }).expect(502);
+      expect((await get('/api/config')).body.mode).toBe('simulation');
+      available = true;
+      await post('/api/environment', { environment: 'd1be' }).expect(200);
+      await post('/api/files/list', { server: 'd1be', path: 'src' }).expect(403);
+      const csrf = (await get('/api/session')).body.csrf;
+      const live = (path: string, body: object) => context.httpRequests.post(path).set('Host', host).set('Origin', origin)
+        .set('Cookie', cookie).set('X-BaNCS-CSRF', csrf).send(body);
+      const checkout = await live('/api/workspace/checkout', { server: 'd1be', path: 'src/OFFICE.cbl' }).expect(200);
+      const id = checkout.body.id;
+      const detail = await live('/api/workspace/detail', { id }).expect(200);
+      await live('/api/workspace/save', { id, text: detail.body.text + '      * edit', expectedHash: detail.body.localHash }).expect(200);
+      expect((await Settings.load(context.vault)).current().mode).toBe('development');
+      await live('/api/environment', { environment: 'simulation' }).expect(200);
+      expect((await get('/api/workspace')).body).toHaveLength(0);
+    } finally { await context.dispose(); }
+  });
+
+  test('recovers a legacy lock and a force-terminated owner without manual cleanup', async () => {
+    const vault = await mkdtemp(join(tmpdir(), 'bancs-restart-'));
+    const script = "import {lockVault} from './server/vault.ts'; await lockVault(process.argv[1]); console.log('ready');";
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, vault], { stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+      await Promise.race([once(child.stdout, 'data'), once(child, 'exit').then(() => { throw new Error('Lock owner exited early'); })]);
+      await expect(lockVault(vault)).rejects.toMatchObject({ code: 'VAULT_LOCKED' });
+      const exited = once(child, 'exit');
+      child.kill('SIGKILL');
+      await exited;
+      await (await lockVault(vault))();
+      await writeFile(join(vault, 'instance.lock'), JSON.stringify({ pid: child.pid }));
+      await (await lockVault(vault))();
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGKILL');
+      await rm(vault, { recursive: true, force: true });
+    }
+  });
   test('requires host, session, write origin and CSRF, and consumes a launch secret once', async () => {
     const context = await setup();
     try {

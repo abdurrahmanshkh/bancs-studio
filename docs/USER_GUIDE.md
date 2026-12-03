@@ -5,7 +5,7 @@
 1. Start BaNCS Studio using the Windows setup instructions and use the browser tab opened by the launcher. Set a default browser and restart the application if the tab does not open.
 2. In **Settings**, review the vault path and active mode. Simulation is the initial mode and uses synthetic files, query results and operation outputs.
 3. Choose **Check Windows tools** to discover Node.js, OpenSSH and VS Code. Select a server in the header and use **Diagnose** to inspect that server’s available features.
-4. For authorised live work, configure the SSH aliases and allowed roots in the vault’s `config.json`. Review each enabled capability, approve the storage location, save the settings for the next launch and restart the application. Start with live read-only mode and work through the [live validation checklist](LIVE_VALIDATION.md).
+4. Select **Live D1 editing** from the top-bar environment selector and approve local storage of checked-out source. Studio checks the configured D1 source directory and opens the live workspace immediately. Choose a file, **Edit working copy**, then **Save local** or **VS Code**. Switch back by choosing **Simulation**. Custom paths and additional capabilities are under Advanced startup settings and in the vault configuration.
 
 The app reuses Windows OpenSSH aliases and authentication. Enter passwords or handle unknown host keys through your approved SSH process outside BaNCS Studio. The active server and environment remain visible in the workbench.
 

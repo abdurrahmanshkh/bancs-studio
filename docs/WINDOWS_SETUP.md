@@ -2,7 +2,11 @@
 
 Use Windows PowerShell as your normal user. BaNCS Studio uses Node.js, npm, the default browser, and Windows OpenSSH. VS Code is optional for simulation and required only to open a working copy in the native editor. The supported Node.js ranges are 20.19 or later on Node 20, and 22.12 or later. Use the Node and npm versions approved for the office laptop.
 
-## Install and start
+## Office quick start
+
+Extract BaNCS-Studio-Windows.zip on the office laptop and double-click Start BaNCS Studio.cmd. Select Live D1 editing in the top bar to use your existing d1be alias. Choose a source file and Edit working copy. To retain an existing workspace when upgrading, extract into the existing application folder with Studio closed, or set BANCS_VAULT to the existing vault.
+
+## Install and start from source
 
 From the project directory, install the locked dependencies once from the approved npm registry and build the application.
 
@@ -28,7 +32,7 @@ npm.cmd start
 
 Use a protected local folder that your account can write to. The vault can contain durable source working copies, revision snapshots and operation records. Keep it in a location authorised for that material. Simulation and live files use separate vault subfolders. The `.env.example` file lists the variables for reference. PowerShell environment variables set before startup control the running process.
 
-## Configure approved live access
+## Advanced live configuration
 
 1. Start in simulation. Explore the fixture files, then open **Settings and diagnostics** to review the vault path, SSH client and native editor detection.
 2. Stop the application. Open `config.json` in the vault using a local editor. The first launch creates this file with the four server profiles and directory shortcuts. Retain the complete generated profile structure.
@@ -41,19 +45,6 @@ Use a protected local folder that your account can write to. The vault can conta
 
 For SSH authentication, BaNCS Studio reuses the OpenSSH configuration and known-hosts database of the current Windows user. Address new host keys through your authorised OpenSSH workflow before connecting through the application.
 
-## Recover an abandoned vault lock
+## Restart after closing the terminal
 
-A running instance holds `instance.lock` in its vault. Stop the instance normally to release the lock. If a crash left a lock behind, find the recorded PID in the file and check it in Task Manager or PowerShell. Check the process identity and start time because Windows can reuse a PID.
-
-```powershell
-$studioVault = 'C:\ApprovedPath\BaNCS Studio'
-$studioLock = Join-Path $studioVault 'instance.lock'
-$studioLockInfo = Get-Content -LiteralPath $studioLock -Raw | ConvertFrom-Json
-Get-Process -Id $studioLockInfo.pid -ErrorAction SilentlyContinue | Select-Object Id, ProcessName, StartTime
-```
-
-Once you confirm the recorded instance has exited, remove only `instance.lock` at that exact vault path. Preserve manifests and operation records for startup recovery.
-
-```powershell
-Remove-Item -LiteralPath $studioLock
-```
+Launch Studio again using the same command or Start BaNCS Studio.cmd. Windows releases the vault guard when the process exits. Studio recovers an abandoned lock file automatically. If another instance is still running, use its browser window or close that instance before starting again.

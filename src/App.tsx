@@ -39,6 +39,7 @@ const readLocal = (key: string, fallback: string) => localStorage.getItem(`bancs
 
 export function App() {
   const [settings, setSettings] = useState<SettingsData | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [view, setView] = useState<View>('code');
   const [server, setServer] = useState<ServerId>('d1be');
   const serverRef = useRef<ServerId>('d1be');
@@ -86,6 +87,9 @@ export function App() {
     settings.availability[target].includes(cap as SettingsData['enabled'][number]);
   const editable = server === 'd1be' && can('workspace.edit');
   const checkoutAllowed = server === 'd1be' && can('workspace.checkout');
+  const environment = settings?.mode === 'simulation' || !settings ? 'simulation' :
+    settings.mode === 'development' && !settings.disabled && ['remote.list', 'remote.read', 'workspace.checkout', 'workspace.edit']
+      .every(cap => settings.availability.d1be.includes(cap as SettingsData['enabled'][number])) ? 'd1be' : 'custom';
   const writable = server === 'd1be' && settings?.mode === 'simulation' && can('remote.push');
   const compilable = server === 'd1be' && /\.(cbl|cob|pco)$/i.test(active) && can('compiler.execute');
   const run = useCallback(async (fn: () => Promise<void>) => {
@@ -105,6 +109,10 @@ export function App() {
       if (!active) return;
       await Promise.all([reloadSettings(), reloadWorkspace(), reloadOperations()]);
       cleanup = watchEvents(event => {
+        if (event.environmentChanged) {
+          setError('The environment changed. Reload this tab to use the selected workspace.');
+          return;
+        }
         if ((event.type === 'RESYNC' || event.type.startsWith('OPERATION_')) && !scheduled) scheduled = setTimeout(() => {
           scheduled = undefined; void reloadOperations().catch(() => {});
         }, 100);
@@ -154,6 +162,26 @@ export function App() {
     searchRequest.current?.abort();
     setServer(id); setResults(null); setEncoding('');
   };
+  async function switchEnvironment(live: boolean) {
+    const dirtySource = tabs.some(file => file.detail && file.value !== file.detail.text);
+    if (dirtySource) {
+      setError('Save or close your edited source tabs before switching environments.');
+      return;
+    }
+    const alias = settings?.servers.d1be.alias ?? 'd1be';
+    const message = live ? `Connect using ssh ${alias} and allow checked-out source to be saved on this laptop?` : 'Switch to the simulation workspace?';
+    if (!window.confirm(message + (view === 'sql' ? ' Open SQL drafts will close.' : ''))) return;
+    setConnecting(true);
+    setError('');
+    try {
+      await api('/environment', { environment: live ? 'd1be' : 'simulation' });
+      window.location.reload();
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'Connection failed.';
+      setError(live ? `${detail} Check that ssh ${alias} works in PowerShell on your office network, then try Live D1 again.` : detail);
+      setConnecting(false);
+    }
+  }
   const applyDetail = (detail: FileDetail) => {
     setTabs(previous => {
       const found = previous.find(file => file.preview.entry.path === detail.path);
@@ -284,7 +312,13 @@ export function App() {
       <nav className="primary" aria-label="Workbench views">{views.map(({ id, label, icon: Icon }) =>
         <button key={id} className={view === id ? 'active' : ''} onClick={() => setView(id)} title={label}><Icon size={15} /><span>{label}</span></button>)}</nav>
       <Action className="shortcut" icon={Search} title="Command palette" onClick={() => setPalette(true)}><kbd>Ctrl K</kbd></Action>
-      <span className={`mode ${settings?.mode === 'simulation' ? 'sim' : ''}`}><i />{settings ? modeLabel[settings.mode] : 'Connecting'}</span>
+      <label className={`mode environment-select ${settings?.mode === 'simulation' ? 'sim' : ''}`} title="Environment"><i />
+        {connecting ? 'Switching…' : <select aria-label="Environment" title="Switch between Simulation and Live D1 editing"
+          disabled={!settings} value={environment}
+          onChange={event => void switchEnvironment(event.target.value === 'd1be')}>
+          <option value="simulation">Simulation</option><option value="d1be">Live D1 editing</option>
+          {settings && environment === 'custom' && <option value="custom">{modeLabel[settings.mode]} · custom</option>}
+        </select>}</label>
     </header>
     <div className="quickbar">
       <span className="quicklabel"><FolderOpen size={15} /> Shortcuts</span>
@@ -363,7 +397,7 @@ export function App() {
           {current && !currentLocal && checkoutAllowed && current.preview.source && !current.preview.truncated && <Action className="primary-action" icon={ArrowDownToLine} title="Create a local working copy" onClick={() => void run(async () => {
             const file = await api<FileRecord>('/workspace/checkout', { server, path: active, encoding: encoding || undefined });
             applyDetail(await api<FileDetail>('/workspace/detail', { id: file.id })); await reloadWorkspace();
-          })}>Checkout</Action>}
+          })}>{settings?.mode === 'simulation' ? 'Checkout' : 'Edit working copy'}</Action>}
           {currentLocal && <Action icon={Code2} title="Open working copy in VS Code" onClick={() => void run(async () => { await api('/workspace/open', { id: currentLocal.id }); setNotice('Opened the working copy in VS Code.'); })}>VS Code</Action>}
           {current && <Action icon={GitCompareArrows} title="Compare file with the other region" disabled={!server.endsWith('be')} onClick={() => compare(active)}>Compare</Action>}
         </div>

@@ -239,6 +239,8 @@ export class Operations {
     return [...this.records.values()].filter(op => op.mode === mode).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 250).map(summary);
   }
 
+  get busy(): boolean { return this.pending.size > 0; }
+
   get(id: string): Operation {
     const op = this.records.get(id);
     if (!op || op.mode !== this.adapter().mode) throw new AppError('Operation not found.', 404, 'OPERATION_NOT_FOUND');
