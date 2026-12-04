@@ -1,8 +1,8 @@
 import { useEffect, useRef } from 'react';
-import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
-import 'monaco-editor/esm/vs/editor/contrib/find/browser/findController.js';
-import 'monaco-editor/esm/vs/basic-languages/sql/sql.contribution.js';
-import EditorWorker from 'monaco-editor/esm/vs/editor/editor.worker.js?worker';
+import * as monaco from 'monaco-editor/editor/editor.api.js';
+import 'monaco-editor/editor/contrib/find/browser/findController.js';
+import 'monaco-editor/languages/definitions/sql/register.js';
+import EditorWorker from 'monaco-editor/editor/editor.worker.js?worker';
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 monaco.languages.register({ id: 'cobol' });

@@ -14,14 +14,14 @@ flowchart TD
     WS --> REM[Remote adapter contract]
     OPS --> REM
     FILE --> REM
-    REM --> SIM[Simulation fixtures]
+    TEST[Test harness] --> SIM[In-memory fixtures]
     REM --> SSH[Native OpenSSH]
     CODE[Native VS Code] --> VAULT
 ```
 
 ## Service boundaries
 
-`shared/config.ts` validates configuration and enforces server and capability policy. `server/session.ts` handles browser authorization. `server/paths.ts` resolves aliases, root-bounded navigation and D1/D2 translation using POSIX paths. `server/remote.ts` defines the shared read, search, diagnostics, execution and replacement interfaces. Simulation and live adapters implement those interfaces with mode-specific behavior.
+`shared/config.ts` validates configuration and enforces server and capability policy. `server/session.ts` handles browser authorization. `server/paths.ts` resolves aliases, root-bounded navigation and D1/D2 translation using POSIX paths. `server/remote.ts` defines the shared read, search, diagnostics, execution and replacement interfaces. The launcher constructs the OpenSSH adapter. Automated tests can inject a fixture adapter.
 
 The HTTP layer validates request shapes and restricts concurrent remote work. Directory listings may be served from a short-lived cache. A fallback after a remote failure carries its original observation timestamp and stale marker. Live adapters open a fresh SSH process for individual actions. Search traverses a bounded set of directories and reads bounded UTF-8 content without executing search expressions on a remote shell.
 
@@ -37,7 +37,7 @@ Native VS Code edits the managed workspace. A debounced filesystem watcher updat
 
 The push review captures candidate and prior remote bytes, hashes, source validation, metadata and a unified diff. Its token expires, binds the operation to configuration and file state, and is consumed on confirmation. Confirmation rechecks the live remote content and local working hash before dispatch. A verified result advances the baseline and preserves the previous and replacement bytes as history. Rollback uses the same review flow with a prior verified snapshot as the candidate.
 
-The simulation adapter exercises replacement and interruption handling. Live replacement is gated because the remote metadata, locking and atomic replacement workflow requires workstation and server validation. An in-flight or unverified replacement becomes an uncertain operation on startup. Reconciliation reads the remote version and compares it against the stored prior and candidate hashes. A divergent version requires manual inspection.
+The simulation adapter exercises replacement and interruption handling. The D1 live adapter accepts only approved plain files. It checks ACLs, attributes, inode flags, single-link status, owner and permissions, stages over SSH stdin, verifies the SHA-256 and renames within the pinned parent directory. An in-flight or unverified replacement becomes an uncertain operation on startup. Reconciliation reads the remote version and compares it against the stored prior and candidate hashes. A divergent version requires manual inspection.
 
 ## DB2 and schema
 

@@ -3,9 +3,9 @@
 ## First launch and connection
 
 1. Start BaNCS Studio using the Windows setup instructions and use the browser tab opened by the launcher. Set a default browser and restart the application if the tab does not open.
-2. In **Settings**, review the vault path and active mode. Simulation is the initial mode and uses synthetic files, query results and operation outputs.
-3. Choose **Check Windows tools** to discover Node.js, OpenSSH and VS Code. Select a server in the header and use **Diagnose** to inspect that server’s available features.
-4. Select **Live D1 editing** from the top-bar environment selector and approve local storage of checked-out source. Studio checks the configured D1 source directory and opens the live workspace immediately. Choose a file, **Edit working copy**, then **Save local** or **VS Code**. Switch back by choosing **Simulation**. Custom paths and additional capabilities are under Advanced startup settings and in the vault configuration.
+2. Studio opens on **D1 Backend**. On first launch, confirm the displayed vault is approved for source storage and select **Allow office access**. The same approval is remembered on restart.
+3. Select a file from the source directory, choose **Edit working copy**, then **Save local** or **VS Code**. The server selector switches between the configured regions.
+4. If the directory fails to load, check that `ssh d1be` works in an office terminal. Then use **Refresh directory**. **Settings** includes Windows tool checks, server diagnostics and advanced startup options.
 
 The app reuses Windows OpenSSH aliases and authentication. Enter passwords or handle unknown host keys through your approved SSH process outside BaNCS Studio. The active server and environment remain visible in the workbench.
 
@@ -26,13 +26,11 @@ The app reuses Windows OpenSSH aliases and authentication. Enter passwords or ha
 
 Saves in either editor affect the local working copy. Native editor saves trigger a workspace refresh and a local checkpoint for stable contents. Browser saves retain supported encodings and uniform line endings.
 
-## Review and push
+## Publishing and conflicts
 
-1. Save local edits and select **Review push**. Enter the change description and run the preflight.
-2. Review the D1 target path, proposed diff, hashes, encoding and line endings. Confirm only after checking the intended bytes and source warnings.
-3. Inspect the returned outcome and open **History** to find the verified push. If your working copy changed after review, create a fresh review.
+**Save local** keeps a working revision in the office vault. On a D1 source folder approved for publishing, choose **Review push**, enter a change description, and inspect the exact target, diff and hashes before confirming. Studio stages the bytes, verifies the existing remote revision and reads back the published bytes before advancing your baseline. **History** offers a separately reviewed rollback when enabled.
 
-The simulation can exercise the complete sequence. Live replacement is gated pending a validated remote file-replacement implementation. Approved comparisons use a fresh remote snapshot. A comparison timestamp records when the source was observed.
+If publishing is disabled or a file has unsupported metadata, use your team's established publishing process. **Verify remote** and **Compare with baseline** remain available for checking shared-server changes.
 
 ### Handle conflicts and interrupted pushes
 
@@ -42,19 +40,19 @@ The simulation can exercise the complete sequence. Live replacement is gated pen
 
 ## Manage change sets and revisions
 
-Open **History** to create, archive or reopen a change set. Select a checked-out file in the history selector and associate it with the current change set. Multiple associations can refer to the same working copy. **Review change-set push** prepares the modified files in association order. During confirmation the queue stops after the first failure.
+Open **History** to create, archive or reopen a change set. Select a checked-out file in the history selector and associate it with the current change set. Multiple associations can refer to the same working copy.
 
 Select a file to see its local checkpoints. Choose **Restore locally** to recover a selected version. Check the current working copy and approve the restore before replacing it. Verified push history records an exact backup and uploaded snapshot. Remote rollback requires a separate review against the current server and uses the same safeguards as a source push.
 
 ## Compile COBOL
 
-Open a D1 COBOL source and select **Review remote compile**. Check the remote path, working directory and source revision in the review, then confirm. Read the compiler output and diagnostics in the operation console. **Push and compile** opens the compilation review after the push is verified and ties it to the uploaded revision.
+Open a D1 COBOL source and select **Review remote compile**. Check the remote path, working directory and source revision in the review, then confirm. Read the compiler output and diagnostics in the operation console. Compilation uses the remote revision. Local edits must be published first.
 
 Live compilation requires an approved handler and the compiler capability. In live mode, interpret the handler’s results using your site’s compiler conventions.
 
 ## Run SQL and browse DDL
 
-1. Select an approved backend and open **SQL Studio**. Enter one read-only statement and choose **Run statement** or press **Ctrl+Enter**. A synthetic query to try is `SELECT ACCOUNT_ID, STATUS, BALANCE FROM DEMO.ACCOUNTS`.
+1. Select an approved backend and open **SQL Studio**. Enter one read-only statement and choose **Run statement** or press **Ctrl+Enter**. The default query displays the current database server.
 2. Inspect the result grid, SQLSTATE and truncation indicators. Use **Raw output** for the original CLP response. Export rows only when local storage of that data is authorised.
 3. Select **Build schema index** in the schema sidebar and filter the discovered files. Open a DDL file to see its raw text and optionally insert a SELECT template.
 4. Name and save a favourite only when local storage of its SQL text is approved. With the proper D1 capability, use **Review script** to preview a script and its target before execution.

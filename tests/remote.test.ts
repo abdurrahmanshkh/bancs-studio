@@ -1,20 +1,22 @@
 import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
-import { defaultConfig } from '../shared/config.js';
+import { Workspace } from '../server/workspace.js';
+import { fixtureConfig } from './fixture.js';
 import { parseDirectoryResponse, type SshTransport } from '../server/openssh.js';
 import { resolveRemotePath, translateRemotePath } from '../server/paths.js';
-import { OpenSshAdapter, SimulationAdapter, type SimulationFailure } from '../server/remote.js';
+import { OpenSshAdapter } from '../server/openssh.js';
+import { SimulationAdapter, type SimulationFailure } from '../server/simulation.js';
 
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const frame = (...fields: string[]) => Buffer.from(fields.map((value) => value + '\0').join(''));
 
 describe('remote path resolution', () => {
-  const config = defaultConfig();
+  const config = fixtureConfig();
   const d1 = config.servers.d1be;
 
   it('resolves shortcuts and controlled parent navigation', () => {
@@ -39,7 +41,7 @@ describe('remote path resolution', () => {
 
 describe('OpenSSH adapter', () => {
   function setup(transport: SshTransport) {
-    const config = defaultConfig();
+    const config = fixtureConfig();
     config.mode = 'development';
     config.storageApproved = true;
     config.enabled = ['remote.list', 'remote.read', 'remote.push'];
@@ -103,7 +105,7 @@ describe('OpenSSH adapter', () => {
 
 describe('isolated remote simulation', () => {
   it('browses D1, compares against distinct D2 bytes, searches source lines, and rejects symlinks', async () => {
-    const sim = new SimulationAdapter(defaultConfig());
+    const sim = new SimulationAdapter(fixtureConfig());
     const path = 'src/ACCTDEMO.cbl';
     expect(await sim.list('d1be', 'src')).toMatchObject({ truncated: false, entries: expect.arrayContaining([expect.objectContaining({ name: 'ACCTDEMO.cbl' })]) });
     const [d1, d2] = await Promise.all([sim.read('d1be', path), sim.read('d2be', path)]);
@@ -120,7 +122,7 @@ describe('isolated remote simulation', () => {
     ['temporary-checksum-mismatch', 'TEMPORARY_CHECKSUM'],
     ['metadata-preservation-failure', 'REMOTE_METADATA'],
   ])('preserves the original when %s occurs', async (failure, code) => {
-    const sim = new SimulationAdapter(defaultConfig());
+    const sim = new SimulationAdapter(fixtureConfig());
     const path = 'src/ACCTDEMO.cbl';
     const before = await sim.read('d1be', path);
     sim.failNext(failure);
@@ -131,7 +133,7 @@ describe('isolated remote simulation', () => {
   it('persists a replacement that lost connection so a fresh adapter can reconcile it', async () => {
     const folder = await mkdtemp(join(tmpdir(), 'bancs-studio-remote-'));
     try {
-      const config = defaultConfig();
+      const config = fixtureConfig();
       const sim = new SimulationAdapter(config, folder);
       const path = 'src/ACCTDEMO.cbl';
       const before = await sim.read('d1be', path);
@@ -147,7 +149,7 @@ describe('isolated remote simulation', () => {
   });
 
   it('produces CAT artifacts, DB2 output, and rejects D2 execution with remote side effects', async () => {
-    const config = defaultConfig();
+    const config = fixtureConfig();
     const sim = new SimulationAdapter(config);
     const result = await sim.run('d1be', 'batch', { cwd: config.servers.d1be.aliases.cat, args: ['ACCTDEMO'] });
     expect(result.stdout).toMatch(/CAT submission [\da-f]+ accepted/u);
@@ -177,7 +179,7 @@ it.skipIf(process.env.BANCS_TEST_GNU !== '1')('validates the read protocol again
     'set -e; umask 077; mkdir "$1" "$1/approved" "$1/outside"; printf "alpha\\r\\nbeta\\n" > "$1/approved/quoted file.cbl"; printf "outside\\n" > "$1/outside/fixture.txt"; ln -s "$1/outside/fixture.txt" "$1/approved/link"; ln -s "$1/outside" "$1/approved/link-dir"; printf \'#!/bin/sh\\nprintf "%%s:%%s\\\\n" "$PWD" "$1"\\n\' > "$1/approved/fixture-handler"; chmod 700 "$1/approved/fixture-handler"', root,
   );
   expect(fixture.exitCode, fixture.stderr.toString('utf8')).toBe(0);
-  const config = defaultConfig();
+  const config = fixtureConfig();
   config.mode = 'development';
   config.storageApproved = true;
   config.enabled = ['remote.list', 'remote.read', 'compiler.execute'];
@@ -197,8 +199,53 @@ it.skipIf(process.env.BANCS_TEST_GNU !== '1')('validates the read protocol again
     expect(await adapter.run('d1be', 'compile', { cwd: approved, args: ['quoted file.cbl'] })).toMatchObject({
       exitCode: 0, stdout: `${approved}:quoted file.cbl\n`,
     });
+    if (process.env.BANCS_TEST_WRITE_UTILS) {
+      const toolPath = process.env.BANCS_TEST_WRITE_UTILS;
+      config.servers.d1be.plainFileWriteRoots = [approved];
+      config.enabled.push('remote.push', 'remote.rollback', 'workspace.checkout', 'workspace.edit');
+      const publisher = new OpenSshAdapter(config, ({ argv, input }) => localShell(
+        'PATH="$1:$PATH"; export PATH; printf %s "$3" | base64 -d | sh -c "$2"', toolPath, argv.at(-1)!,
+        Buffer.from(input ?? '').toString('base64'),
+      ));
+      const path = approved + '/quoted file.cbl';
+      const old = await publisher.read('d1be', path);
+      const expected = { entry: old.entry, hash: hash(old.bytes) };
+      const candidate = Buffer.from([0, 10, 13, 255, 65]);
+      await localShell('PATH="$1:$PATH"; setfattr -n user.test -v keep "$2"', toolPath, path);
+      await expect(publisher.replace('d1be', path, candidate, expected)).rejects.toMatchObject({ code: 'METADATA_UNSUPPORTED' });
+      expect((await publisher.read('d1be', path)).bytes).toEqual(old.bytes);
+      await localShell('PATH="$1:$PATH"; setfattr -x user.test "$2"', toolPath, path);
+      const final = await publisher.replace('d1be', path, candidate, expected);
+      expect(final).toMatchObject({ owner: old.entry.owner, group: old.entry.group, permissions: old.entry.permissions, size: candidate.length });
+      expect((await publisher.read('d1be', path)).bytes).toEqual(candidate);
+      await expect(publisher.replace('d1be', path, old.bytes, expected)).rejects.toMatchObject({ code: 'REMOTE_CHANGED' });
+      await publisher.replace('d1be', path, old.bytes, { entry: final, hash: hash(candidate) });
+      expect((await publisher.read('d1be', path)).bytes).toEqual(old.bytes);
+      const vault = await mkdtemp(join(tmpdir(), 'bancs-live-publish-'));
+      const workspace = new Workspace(vault, () => config, () => publisher, () => {});
+      try {
+        await workspace.init();
+        const file = await workspace.checkout('d1be', path);
+        await writeFile(file.localPath, 'updated local source\n');
+        const prepared = await workspace.review(file.id, { description: 'Disposable source update' });
+        const revision = await workspace.confirm(prepared.token);
+        expect(revision.state).toBe('completed');
+        expect((await publisher.read('d1be', path)).bytes.toString()).toBe('updated local source\n');
+        const undo = await workspace.review(file.id, { description: 'Restore the disposable original', rollbackRevision: revision.id });
+        expect((await workspace.confirm(undo.token)).state).toBe('completed');
+        expect((await publisher.read('d1be', path)).bytes).toEqual(old.bytes);
+      } finally { await workspace.close(); await rm(vault, { recursive: true, force: true }); }
+
+    }
+    const installed = await localShell('ln -s "$1/fixture-handler" "$1/compilecob"', approved);
+    expect(installed.exitCode).toBe(0);
+    config.servers.d1be.commands = { compile: 'compilecob' };
+    const named = new OpenSshAdapter(config, ({ argv }) => localShell('PATH="$1:$PATH"; export PATH; sh -c "$2"', approved, argv.at(-1)!));
+    expect(await named.run('d1be', 'compile', { cwd: approved, args: ['quoted file.cbl'] })).toMatchObject({
+      exitCode: 0, stdout: `${approved}:quoted file.cbl\n`,
+    });
   } finally {
-    const cleanup = await localShell('rm -f -- "$1/approved/quoted file.cbl" "$1/approved/fixture-handler" "$1/approved/link" "$1/approved/link-dir" "$1/outside/fixture.txt"; rmdir -- "$1/approved" "$1/outside" "$1"', root);
+    const cleanup = await localShell('rm -f -- "$1/approved/compilecob" "$1/approved/quoted file.cbl" "$1/approved/fixture-handler" "$1/approved/link" "$1/approved/link-dir" "$1/outside/fixture.txt"; rmdir -- "$1/approved" "$1/outside" "$1"', root);
     expect(cleanup.exitCode).toBe(0);
   }
-}, 30_000);
+}, 60_000);

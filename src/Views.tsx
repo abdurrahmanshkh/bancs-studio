@@ -3,7 +3,7 @@ import {
   Archive, ArrowDownToLine, CircleHelp, Database, FileCode2, FileText, FolderOpen, GitPullRequest,
   History, Play, Plus, RefreshCw, Search, Server, Shield, SquareTerminal, Star, Terminal, Workflow,
 } from 'lucide-react';
-import { capabilities, modes, simulationFailures } from '../shared/options.js';
+import { capabilities, modes } from '../shared/options.js';
 import type { Capability, ServerId } from '../shared/config.js';
 import { sqlAtOffset } from '../server/db2.js';
 import type { ClpResult, DdlTable } from '../server/db2.js';
@@ -22,7 +22,7 @@ type SqlIndex = { entries: { name: string; path: string; candidate: string }[]; 
 type Favourite = { id: string; name: string; sql: string; category?: string };
 type QueryHistory = { at: string; server: ServerId; sql: string; state: string };
 type Ddl = { raw: string; tables: DdlTable[]; related: string[]; templates: string[]; incomplete: boolean };
-const exampleSql = "SELECT ACCOUNT_ID, STATUS, BALANCE\nFROM DEMO.ACCOUNTS\nWHERE STATUS = 'OPEN';";
+const exampleSql = "SELECT CURRENT SERVER FROM SYSIBM.SYSDUMMY1;";
 const sqlKeywords = ['SELECT', 'FROM', 'WHERE', 'JOIN', 'ORDER BY', 'GROUP BY', 'FETCH FIRST', 'WITH UR', 'COUNT'];
 
 function exportCsv(table: ClpResult['tables'][number]) {
@@ -68,9 +68,11 @@ function ResultTable({ table, canExport, run }: { table: ClpResult['tables'][num
   </div>;
 }
 
-export function SqlView({ server, can, run, begin, operation }: ExecutionProps & { operation?: Operation }) {
-  const [tabs, setTabs] = useState([{ id: 'query-1', sql: exampleSql }]);
-  const [selectedTab, setSelectedTab] = useState('query-1');
+export type QueryDrafts = Partial<Record<ServerId, { tabs: { id: string; sql: string }[]; selectedTab: string }>>;
+export function SqlView({ server, can, run, begin, operation, drafts }: ExecutionProps & { operation?: Operation; drafts: QueryDrafts }) {
+  const [tabs, setTabs] = useState(() => drafts[server]?.tabs ?? [{ id: 'query-1', sql: exampleSql }]);
+  const [selectedTab, setSelectedTab] = useState(() => drafts[server]?.selectedTab ?? 'query-1');
+  useEffect(() => { drafts[server] = { tabs, selectedTab }; }, [drafts, server, tabs, selectedTab]);
   const position = useRef({ text: '', offset: 0 });
   const [index, setIndex] = useState<SqlIndex | null>(null);
   const [ddl, setDdl] = useState<Ddl | null>(null);
@@ -134,7 +136,7 @@ export function SqlView({ server, can, run, begin, operation }: ExecutionProps &
           <input aria-label="Favourite name" placeholder="Query name" value={favouriteName} onChange={event => setFavouriteName(event.target.value)} maxLength={100} />
           <button type="submit" className="action" disabled={!supported || !sql.trim() || !favouriteName.trim()}><Star size={14} />Save favourite</button>
         </form>
-        {history.some(item => item.server === server) && <><div className="subheading">Recent simulated queries</div>
+        {history.some(item => item.server === server) && <><div className="subheading">Recent queries</div>
           {history.filter(item => item.server === server).slice(0, 10).map(item => <button key={`${item.at}:${item.sql}`} type="button" className="tree-item" title={item.sql}
             onClick={() => setSql(item.sql)}><History size={14} /><span>{item.sql.split('\n')[0]}</span></button>)}</>}
       </div>
@@ -242,8 +244,8 @@ export function LogsView({ server, settings, run }: ServerProps & { settings: Se
   const logPane = useRef<HTMLPreElement>(null);
   const last = useRef<{ entry: RemoteEntry; text: string; direction: 'head' | 'tail' } | null>(null);
   const requestedPreview = useRef('');
-  const canRead = !!settings && !settings.disabled && (settings.mode === 'simulation' || settings.enabled.includes('logs.read'));
-  const canList = !!settings && !settings.disabled && (settings.mode === 'simulation' || settings.enabled.includes('remote.list'));
+  const canRead = !!settings && !settings.disabled && settings.availability[server].includes('logs.read');
+  const canList = !!settings && !settings.disabled && settings.availability[server].includes('remote.list');
   useEffect(() => { setListing(null); setCurrent(''); setText(''); setLogError(''); setLogNotice(''); setFollowing(false); last.current = null; requestedPreview.current = ''; }, [server]);
   useEffect(() => {
     if (!current || !canRead) return;
@@ -317,8 +319,8 @@ export function LogsView({ server, settings, run }: ServerProps & { settings: Se
 
 type ChangeSet = { id: string; name: string; ticket: string; description: string; notes: string; fileIds: string[]; archived: boolean };
 type HistoryData = { pushes: { id: string; fileId: string; path: string; state: string; completedAt?: string; description: string }[]; checkpoints: { id: string; timestamp: string; reason: string }[] };
-export function HistoryView({ workspace, run, refresh, writable, review, report }: {
-  workspace: FileRecord[]; run: Run; refresh: () => Promise<void>; writable: boolean;
+export function HistoryView({ workspace, run, refresh, writable, rollbackAllowed, review, report }: {
+  workspace: FileRecord[]; run: Run; refresh: () => Promise<void>; writable: boolean; rollbackAllowed: boolean;
   review: (title: string, data: Review, confirm: (phrase: string) => Promise<void>) => void; report: (notice: string) => void;
 }) {
   const [id, setId] = useState('');
@@ -382,12 +384,12 @@ export function HistoryView({ workspace, run, refresh, writable, review, report 
           <Action icon={Shield} onClick={() => void run(async () => { await api('/recovery', { id: item.id }); await reload(id); await refresh(); })}>Reconcile outcome</Action></div>)}
         <div className="form-section"><h2>Verified pushes</h2>{!data?.pushes.length && <p className="muted">Verified pushes will appear here.</p>}
           {data?.pushes.map(row => <div className="operation-row" key={row.id}><span className="mono">{row.path}</span><span>{row.description}</span><span className="muted">{row.state}</span>
-            <Action disabled={!writable || row.state !== 'completed'} title="Review restoring the remote bytes from before this revision" onClick={() => void run(async () => {
+            <Action disabled={!rollbackAllowed || row.state !== 'completed'} title="Review restoring the remote bytes from before this revision" onClick={() => void run(async () => {
               const description = window.prompt('Describe the reason for the rollback.');
               if (!description?.trim()) return;
               const pending = await api<Review>('/push/prepare', { id: row.fileId, rollbackRevision: row.id, description });
-              review('Review simulation rollback', pending, async () => {
-                await api('/push/confirm', { token: pending.token }); await reload(id); await refresh(); report('Rollback verified against the simulation server.');
+              review('Review rollback', pending, async () => {
+                await api('/push/confirm', { token: pending.token }); await reload(id); await refresh(); report('Server rollback verified.');
               });
             })}>Review rollback</Action></div>)}</div>
         {id && <div className="form-section"><h2>Local checkpoints</h2>{data?.checkpoints.map(row => <div className="operation-row" key={row.id}><span>{row.reason}</span><span className="muted">{new Date(row.timestamp).toLocaleString()}</span>
@@ -409,8 +411,6 @@ export function SettingsView({ settings, server, run, update }: ServerProps & { 
   const [remote, setRemote] = useState<unknown>(null);
   const [aliasName, setAliasName] = useState('');
   const [aliasPath, setAliasPath] = useState('');
-  const [scenario, setScenario] = useState<typeof simulationFailures[number]>('authentication-failure');
-  const [armed, setArmed] = useState('');
   const [cleanup, setCleanup] = useState<'explorer' | 'schema' | 'query-history'>('explorer');
   const [cleared, setCleared] = useState('');
   useEffect(() => { if (settings) setForm(settings.pending); }, [settings]);
@@ -421,24 +421,33 @@ export function SettingsView({ settings, server, run, update }: ServerProps & { 
     <div className="module-head"><Shield size={19} /><h1>Settings & Diagnostics</h1><span className="target">{modeNames[settings.mode]}</span></div>
     <div className="settings-body">
       <section className="form-section"><h2>Local setup</h2><dl><dt>Vault</dt><dd className="mono">{settings.vault}</dd><dt>Trusted configuration</dt><dd className="mono">{settings.vault}\config.json</dd></dl>
-        <p>Use the Environment selector in the top bar to open Live D1 editing.</p>
+        <p>Studio opens on D1 Backend. Select another server in the top bar.</p>
+        {settings.storageApproved && !settings.disabled && settings.pending.mode !== 'read-only'
+          && settings.servers.d1be.aliases.src === '/fns/d1/r/src' && !settings.servers.d1be.plainFileWriteRoots?.length
+          && !settings.pending.enabled.includes('remote.push') &&
+          <Action icon={GitPullRequest} onClick={() => void run(async () => {
+            const path = settings.servers.d1be.aliases.src;
+            if (window.confirm(`Enable reviewed publishing and rollback in ${path} after restart? Confirm your team has validated ordinary Unix file permissions and atomic rename on this filesystem, including the absence of hidden security attributes.`)) {
+              update(await api<SettingsData>('/config/enable-source-publishing', { path }));
+            }
+          })}>Enable D1 source publishing</Action>}
+        {settings.requiresRestart && <p role="status">Restart Studio to apply your saved settings.</p>}
         <details><summary>Advanced startup settings</summary>
         <form className="stack" onSubmit={event => { event.preventDefault(); void run(async () => update(await api<SettingsData>('/config', form))); }}>
           <label>Operating mode<select value={form.mode} onChange={event => setForm({ ...form, mode: event.target.value as SettingsData['mode'] })}>
-            {modes.map(mode => <option key={mode} value={mode}>{modeNames[mode]}</option>)}</select></label>
+            {modes.filter(mode => mode !== 'simulation').map(mode => <option key={mode} value={mode}>{modeNames[mode]}</option>)}</select></label>
           <label className="check"><input type="checkbox" checked={form.storageApproved} onChange={event => setForm({ ...form, storageApproved: event.target.checked })} />
             Local storage and live usage are authorised by my organisation.</label>
           <label className="check"><input type="checkbox" checked={form.retention.schemaIndex} onChange={event =>
             setForm({ ...form, retention: { ...form.retention, schemaIndex: event.target.checked } })} />Persist schema index metadata</label>
-          <label className="check"><input type="checkbox" checked={form.retention.simulationSqlHistory} onChange={event =>
-            setForm({ ...form, retention: { ...form.retention, simulationSqlHistory: event.target.checked } })} />Keep simulated SQL history until exit</label>
           {form.mode !== 'simulation' && <div className="capabilities">{capabilities.map((cap: Capability) => {
-            const gated = ['remote.push', 'remote.create', 'remote.rollback', 'sql.mutate', 'sql.persistentSession'].includes(cap);
+            const gated = ['remote.create', 'sql.mutate', 'sql.persistentSession'].includes(cap) ||
+              (['remote.push', 'remote.rollback'].includes(cap) && !settings.servers.d1be.plainFileWriteRoots?.length);
             return <label className="check mono" key={cap} title={gated ? 'Gated pending live validation' : undefined}><input type="checkbox" disabled={gated}
               checked={form.enabled.includes(cap) && !gated} onChange={event => setForm({ ...form, enabled: event.target.checked ? [...form.enabled, cap] : form.enabled.filter(item => item !== cap) })} />{cap}{gated && ' · gated'}</label>;
           })}</div>}
           <div className="row"><button className="action primary-action" type="submit" disabled={form.mode !== 'simulation' && !form.storageApproved}>Save for next launch</button>
-            {settings.requiresRestart && <span className="warning">Restart to apply these settings.</span>}</div>
+          </div>
         </form>
         </details>
         {settings.mode !== 'simulation' && <Action icon={Shield} className="danger" disabled={settings.disabled} onClick={() => void run(async () => update(await api<SettingsData>('/config/disable-live', {})))}>Disable live access</Action>}
@@ -479,15 +488,6 @@ export function SettingsView({ settings, server, run, update }: ServerProps & { 
         <dl><dt>SSH alias</dt><dd className="mono">{activeServer.alias}</dd><dt>Allowed roots</dt><dd className="mono">{activeServer.allowedRoots.join(', ')}</dd>
           <dt>Profile</dt><dd>{activeServer.profile}</dd><dt>Transfer preference</dt><dd>{activeServer.transfer}</dd></dl>
         {diagnostics != null && <pre>{JSON.stringify(diagnostics, null, 2)}</pre>}{remote != null && <pre>{JSON.stringify(remote, null, 2)}</pre>}
-        {settings.mode === 'simulation' && <div className="form-section">
-          <h2>Simulation scenarios</h2><p>Inject a controlled result into the next compatible simulated action.</p>
-          <div className="row"><select aria-label="Simulation scenario" value={scenario} onChange={event => setScenario(event.target.value as typeof scenario)}>
-            {simulationFailures.map(value => <option key={value}>{value}</option>)}
-          </select><Action title="Apply simulation scenario to the next matching action" onClick={() => void run(async () => {
-            await api('/simulation/scenario', { scenario }); setArmed(scenario);
-          })}>Arm scenario</Action></div>
-          {armed && <p role="status" className="warning">Last armed · {armed}</p>}
-        </div>}
       </section>
     </div>
   </div>;

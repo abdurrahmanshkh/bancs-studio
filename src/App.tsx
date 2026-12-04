@@ -10,6 +10,7 @@ import { serverIds, shortcutNames } from '../shared/options.js';
 import type { ServerId } from '../shared/config.js';
 import { api, connect, download, watchEvents } from './api.js';
 import type { FileDetail, FileRecord, Listing, Operation, Preview, Review, SearchHit, SettingsData } from './types.js';
+import type { QueryDrafts } from './Views.js';
 import { BatchView, HistoryView, LogsView, SettingsView, SqlView } from './Views.js';
 import { Action, Empty } from './components.js';
 
@@ -26,12 +27,8 @@ type View = typeof views[number]['id'];
 type Side = 'files' | 'search' | 'changes';
 type OpenFile = { preview: Preview; detail?: FileDetail; value: string; line?: number };
 type Comparison = { title: string; left: string; right: string };
-const modeLabel: Record<SettingsData['mode'], string> = {
-  simulation: 'Simulation', 'read-only': 'Live read-only', development: 'Live development', operations: 'Live operations',
-};
 const baseName = (path: string) => path.split('/').at(-1) || '/';
-const connectionLabel = (settings: SettingsData | null, events: boolean) =>
-  settings?.mode === 'simulation' ? 'Simulation active' : events ? 'Local session active' : 'Reconnecting';
+const connectionLabel = (events: boolean) => events ? 'Local session active' : 'Reconnecting';
 const isWorking = (state: string) => ['QUEUED', 'RUNNING', 'PREPARING', 'CANCELLATION_REQUESTED'].includes(state);
 const language = (name: string) => /\.(cbl|cob|cpy|pco)$/i.test(name) ? 'cobol' : /\.sql$/i.test(name) ? 'sql' : 'plaintext';
 const bytes = (n: number) => n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
@@ -39,7 +36,7 @@ const readLocal = (key: string, fallback: string) => localStorage.getItem(`bancs
 
 export function App() {
   const [settings, setSettings] = useState<SettingsData | null>(null);
-  const [connecting, setConnecting] = useState(false);
+  const drafts = useRef<QueryDrafts>({});
   const [view, setView] = useState<View>('code');
   const [server, setServer] = useState<ServerId>('d1be');
   const serverRef = useRef<ServerId>('d1be');
@@ -85,19 +82,35 @@ export function App() {
   const dirty = current?.value !== (currentLocal?.text ?? current?.preview.source?.text);
   const can = (cap: string, target = server) => settings !== null && !settings.disabled &&
     settings.availability[target].includes(cap as SettingsData['enabled'][number]);
+  const unsaved = tabs.some(file => file.detail && file.value !== file.detail.text);
+  useEffect(() => {
+    if (!unsaved) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [unsaved]);
   const editable = server === 'd1be' && can('workspace.edit');
   const checkoutAllowed = server === 'd1be' && can('workspace.checkout');
-  const environment = settings?.mode === 'simulation' || !settings ? 'simulation' :
-    settings.mode === 'development' && !settings.disabled && ['remote.list', 'remote.read', 'workspace.checkout', 'workspace.edit']
-      .every(cap => settings.availability.d1be.includes(cap as SettingsData['enabled'][number])) ? 'd1be' : 'custom';
-  const writable = server === 'd1be' && settings?.mode === 'simulation' && can('remote.push');
+  const writable = server === 'd1be' && can('remote.push');
   const compilable = server === 'd1be' && /\.(cbl|cob|pco)$/i.test(active) && can('compiler.execute');
   const run = useCallback(async (fn: () => Promise<void>) => {
     setError('');
     try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : 'The action failed.'); }
   }, []);
   const reloadSettings = useCallback(async () => setSettings(await api<SettingsData>('/config')), []);
-  const reloadWorkspace = useCallback(async () => setWorkspace(await api<FileRecord[]>('/workspace').catch(() => [])), []);
+  const workspaceAllowed = can('workspace.checkout', 'd1be');
+  const workspaceAccess = useRef(false);
+  const reloadWorkspace = useCallback(async () => {
+    if (workspaceAccess.current) {
+      const files = await api<FileRecord[]>('/workspace');
+      if (workspaceAccess.current) setWorkspace(files);
+    }
+  }, []);
+  useEffect(() => {
+    workspaceAccess.current = workspaceAllowed;
+    if (workspaceAllowed) void run(reloadWorkspace);
+    else setWorkspace([]);
+  }, [workspaceAllowed, reloadWorkspace, run]);
   const reloadOperations = useCallback(async () => setOperations(await api<Operation[]>('/operations')), []);
 
   useEffect(() => {
@@ -107,16 +120,12 @@ export function App() {
     void run(async () => {
       await connect();
       if (!active) return;
-      await Promise.all([reloadSettings(), reloadWorkspace(), reloadOperations()]);
+      await Promise.all([reloadSettings(), reloadOperations()]);
       cleanup = watchEvents(event => {
-        if (event.environmentChanged) {
-          setError('The environment changed. Reload this tab to use the selected workspace.');
-          return;
-        }
         if ((event.type === 'RESYNC' || event.type.startsWith('OPERATION_')) && !scheduled) scheduled = setTimeout(() => {
           scheduled = undefined; void reloadOperations().catch(() => {});
         }, 100);
-        if (/^RESYNC$|^WORKSPACE_|^FILE_STATUS|^CHANGESET/.test(event.type)) void reloadWorkspace();
+        if (/^RESYNC$|^WORKSPACE_|^FILE_STATUS|^CHANGESET/.test(event.type)) void run(reloadWorkspace);
         if (event.type === 'CONFIG_UPDATED') void reloadSettings().catch(() => {});
       }, setSocket);
     });
@@ -146,47 +155,25 @@ export function App() {
     setActive(response.entry.path); setComparison(null); setDirectoryComparison(null);
   }, []);
   useEffect(() => {
-    if (!settings || settings.disabled || (settings.mode !== 'simulation' && !settings.enabled.includes('remote.list'))) return;
-    setTabs([]); setActive(''); setListing(null); setComparison(null);
+    if (!settings?.availability[server].includes('remote.list') || settings.disabled) return;
     void run(async () => {
-      const listing = await browse(server, settings.servers[server].aliases.src ?? settings.servers[server].home);
-      if (settings.mode === 'simulation' && server.endsWith('be')) {
-        const example = listing.entries.find(entry => entry.name === 'ACCTDEMO.cbl');
-        if (example) await openRemote(server, example.path);
-      }
+      await browse(server, settings.servers[server].aliases.src ?? settings.servers[server].home);
     });
-  }, [server, settings?.mode, settings?.disabled, settings?.enabled.join(','), Boolean(settings), browse, openRemote, run]);
+  }, [server, settings?.storageApproved, settings?.disabled, Boolean(settings), browse, run]);
   const selectServer = (id: ServerId) => {
-    if (tabs.some(file => file.detail && file.value !== file.detail.text) && !window.confirm('Discard unsaved browser edits and change server?')) return;
+    if (unsaved && !window.confirm('Discard unsaved browser edits and change server?')) return;
+    setTabs([]); setActive(''); setListing(null); setComparison(null); setDirectoryComparison(null);
+    setPathText(''); setTagged(null); setMerge(null); setReview(null); setPushDialog(false); setNotice('');
     serverRef.current = id;
     searchRequest.current?.abort();
     setServer(id); setResults(null); setEncoding('');
   };
-  async function switchEnvironment(live: boolean) {
-    const dirtySource = tabs.some(file => file.detail && file.value !== file.detail.text);
-    if (dirtySource) {
-      setError('Save or close your edited source tabs before switching environments.');
-      return;
-    }
-    const alias = settings?.servers.d1be.alias ?? 'd1be';
-    const message = live ? `Connect using ssh ${alias} and allow checked-out source to be saved on this laptop?` : 'Switch to the simulation workspace?';
-    if (!window.confirm(message + (view === 'sql' ? ' Open SQL drafts will close.' : ''))) return;
-    setConnecting(true);
-    setError('');
-    try {
-      await api('/environment', { environment: live ? 'd1be' : 'simulation' });
-      window.location.reload();
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : 'Connection failed.';
-      setError(live ? `${detail} Check that ssh ${alias} works in PowerShell on your office network, then try Live D1 again.` : detail);
-      setConnecting(false);
-    }
-  }
   const applyDetail = (detail: FileDetail) => {
+    if (detail.server !== serverRef.current) return;
     setTabs(previous => {
       const found = previous.find(file => file.preview.entry.path === detail.path);
       const preview = found?.preview ?? {
-        entry: { name: detail.name, path: detail.path, type: 'file' as const, size: 0, modifiedAt: '' }, source: null, truncated: false,
+        entry: { name: detail.name, path: detail.path, type: 'file' as const, size: detail.byteSize ?? 0, modifiedAt: '' }, source: null, truncated: false,
       };
       const next = { preview, detail, value: detail.text ?? '' };
       return found ? previous.map(file => file === found ? next : file) : [...previous, next];
@@ -199,7 +186,9 @@ export function App() {
     setNotice('Saved to the local workspace.');
   });
   const openWorking = (id: string, fresh = false) => void run(async () => {
-    if (currentLocal?.id === id && dirty && !window.confirm('Discard unsaved browser edits and reload the working copy?')) return;
+    const existing = tabs.find(file => file.detail?.id === id);
+    if (existing && !fresh) { setActive(existing.preview.entry.path); setComparison(null); setDirectoryComparison(null); return; }
+    if (existing?.detail && existing.value !== existing.detail.text && !window.confirm('Discard unsaved browser edits and reload the working copy?')) return;
     applyDetail(await api<FileDetail>('/workspace/detail', { id, fresh }));
   });
 
@@ -238,7 +227,9 @@ export function App() {
     await reviewOperation(input);
   });
   const compare = (path: string) => void run(async () => {
-    const result = await api<{ kind: string; left: string; right: string; leftText: string; rightText: string; entries: { name: string; status: string }[] }>('/files/compare', { server, path });
+    const result = await api<{ kind: string; left: string; right: string; leftText: string; rightText: string; truncated?: boolean; entries: { name: string; status: string }[] }>('/files/compare', { server, path });
+    if (serverRef.current !== server) return;
+    if (result.truncated) setNotice('Directory comparison is partial. One or both listings reached their limit.');
     if (result.kind === 'directory') { setDirectoryComparison(result.entries); setComparison(null); }
     else { setComparison({ title: `${baseName(result.left)} · ${server.toUpperCase()} / ${server === 'd1be' ? 'D2BE' : 'D1BE'}`, left: result.leftText, right: result.rightText }); setDirectoryComparison(null); }
   });
@@ -251,7 +242,7 @@ export function App() {
       showReview('Review source push', data, async () => {
         await api('/push/confirm', { token: data.token });
         applyDetail(await api<FileDetail>('/workspace/detail', { id: currentLocal.id, fresh: true }));
-        setNotice('Push verified against the simulation server.');
+        setNotice('Server copy verified.');
         await reloadWorkspace();
         if (pushCompile) {
           try { await reviewOperation({ kind: 'compile', server, path: currentLocal.path, revision: data.candidateHash }); }
@@ -268,13 +259,16 @@ export function App() {
     searchRequest.current = controller;
     setLoading(true);
     await run(async () => {
-      const response = await api<{ hits: SearchHit[] }>('/files/search', {
+      const response = await api<{ hits: SearchHit[]; truncated: boolean }>('/files/search', {
         server, path: listing?.path ?? 'src', text: query, kind: searchKind, caseSensitive, wholeWord, regex,
       }, controller.signal).catch(error => {
         if (controller.signal.aborted) return null;
         throw error;
       });
-      if (response && server === serverRef.current) setResults(response.hits);
+      if (response && server === serverRef.current && !controller.signal.aborted) {
+        setResults(response.hits);
+        setNotice(response.truncated ? 'Partial search results. Narrow the directory or query to search further.' : '');
+      }
     });
     if (searchRequest.current === controller) { searchRequest.current = null; setLoading(false); }
   }
@@ -312,13 +306,6 @@ export function App() {
       <nav className="primary" aria-label="Workbench views">{views.map(({ id, label, icon: Icon }) =>
         <button key={id} className={view === id ? 'active' : ''} onClick={() => setView(id)} title={label}><Icon size={15} /><span>{label}</span></button>)}</nav>
       <Action className="shortcut" icon={Search} title="Command palette" onClick={() => setPalette(true)}><kbd>Ctrl K</kbd></Action>
-      <label className={`mode environment-select ${settings?.mode === 'simulation' ? 'sim' : ''}`} title="Environment"><i />
-        {connecting ? 'Switching…' : <select aria-label="Environment" title="Switch between Simulation and Live D1 editing"
-          disabled={!settings} value={environment}
-          onChange={event => void switchEnvironment(event.target.value === 'd1be')}>
-          <option value="simulation">Simulation</option><option value="d1be">Live D1 editing</option>
-          {settings && environment === 'custom' && <option value="custom">{modeLabel[settings.mode]} · custom</option>}
-        </select>}</label>
     </header>
     <div className="quickbar">
       <span className="quicklabel"><FolderOpen size={15} /> Shortcuts</span>
@@ -328,6 +315,10 @@ export function App() {
       <span className="quickpath" title={listing?.path}>{listing?.path ?? selected?.home ?? 'Local workspace'}</span>
       <span className="quick-right">{server === 'd2be' ? 'READ ONLY' : server.endsWith('fe') ? 'OPERATIONS' : 'BACKEND'}</span>
     </div>
+    {settings?.disabled && <div className="banner notice" role="status">Office access is disabled. Restart Studio to enable access again.</div>}
+    {settings && !settings.storageApproved && !settings.disabled && <div className="banner notice"><Info size={15} />
+      Allow Studio to access the configured servers and keep working copies in {settings.vault}?
+      <Action onClick={() => void run(async () => setSettings(await api<SettingsData>('/config/approve-storage', {})))}>Allow office access</Action></div>}
     {error && <div className="banner error" role="alert"><Info size={15} />{error}<Action icon={X} title="Dismiss error" onClick={() => setError('')} /></div>}
     {notice && <div className="banner notice" role="status"><Info size={15} />{notice}<Action icon={X} title="Dismiss message" onClick={() => setNotice('')} /></div>}
     {view === 'code' ? <main className={`desk ${inspector ? 'inspector-open' : ''}`}>
@@ -338,7 +329,7 @@ export function App() {
       </aside>
       <aside className="filepanel">
         <div className="section-head"><span>{side === 'files' ? 'EXPLORER' : side === 'search' ? 'SEARCH' : 'WORKSPACE'}</span>
-          {side === 'files' && <Action icon={RefreshCw} title="Refresh directory" disabled={!listing || loading} onClick={() => void run(async () => { await browse(server, listing!.path, true); })} />}
+          {side === 'files' && <Action icon={RefreshCw} title="Refresh directory" disabled={!can('remote.list') || loading} onClick={() => void run(async () => { await browse(server, listing?.path ?? selected!.aliases.src ?? selected!.home, true); })} />}
         </div>
         {side === 'files' ? <>
           <div className="tree-root"><ChevronDown size={14} /><Server size={14} /><strong>{selected?.name ?? server.toUpperCase()}</strong><span>{listing?.entries.length ?? 0}</span></div>
@@ -346,11 +337,12 @@ export function App() {
             <Action icon={ArrowUp} title="Parent directory" disabled={!listing || listing.path === selected?.root} onClick={() => navigate(listing!.path.split('/').slice(0, -1).join('/') || '/')} />
             <input aria-label="Remote path" value={pathText} onChange={event => setPathText(event.target.value)} placeholder="Remote path" />
           </form>
+          {listing?.truncated && <div className="inline-note warning">Partial directory listing. Open a narrower path to see more files.</div>}
           {listing?.stale && <div className="inline-note warning">Cached directory · server unavailable</div>}
           <div className="tree-list">
             {loading && <div className="inline-note">Loading directory…</div>}
             {!loading && listing?.entries.length === 0 && <div className="inline-note">This directory is empty.</div>}
-            {!loading && !listing && <div className="inline-note">Run connection diagnostics or enable remote listing in Settings.</div>}
+            {!loading && !listing && <div className="inline-note">{can('remote.list') ? 'Check the office connection, then refresh this directory.' : 'Allow office access to browse this server.'}</div>}
             {listing?.entries.map(entry => {
               const local = serverWorkspace.find(file => file.path === entry.path);
               const Icon = entry.type === 'directory' ? Folder : /\.(cbl|cpy|sql|pco)$/.test(entry.name) ? FileCode2 : FileText;
@@ -397,7 +389,7 @@ export function App() {
           {current && !currentLocal && checkoutAllowed && current.preview.source && !current.preview.truncated && <Action className="primary-action" icon={ArrowDownToLine} title="Create a local working copy" onClick={() => void run(async () => {
             const file = await api<FileRecord>('/workspace/checkout', { server, path: active, encoding: encoding || undefined });
             applyDetail(await api<FileDetail>('/workspace/detail', { id: file.id })); await reloadWorkspace();
-          })}>{settings?.mode === 'simulation' ? 'Checkout' : 'Edit working copy'}</Action>}
+          })}>Edit working copy</Action>}
           {currentLocal && <Action icon={Code2} title="Open working copy in VS Code" onClick={() => void run(async () => { await api('/workspace/open', { id: currentLocal.id }); setNotice('Opened the working copy in VS Code.'); })}>VS Code</Action>}
           {current && <Action icon={GitCompareArrows} title="Compare file with the other region" disabled={!server.endsWith('be')} onClick={() => compare(active)}>Compare</Action>}
         </div>
@@ -417,7 +409,7 @@ export function App() {
           <div className="file-name"><div className="file-square"><FileCode2 size={18} /></div><div><strong>{current.preview.entry.name}</strong><small>{currentLocal ? 'Local working copy' : 'Remote source'}</small></div></div>
           <div className="inspect-section"><h3>File properties</h3><dl>
             <dt>Server</dt><dd>{selected?.name}</dd><dt>Path</dt><dd title={active}>{active}</dd>
-            <dt>Size</dt><dd>{bytes(current.preview.entry.size)}</dd>
+            <dt>Size</dt><dd>{bytes(currentLocal?.byteSize ?? current.preview.entry.size)}</dd>
             <dt>Encoding</dt><dd>{currentLocal?.encoding ?? current.preview.source?.encoding ?? 'Unknown'}</dd>
             <dt>Line endings</dt><dd>{currentLocal?.lineEnding ?? current.preview.source?.lineEnding ?? 'Unknown'}</dd>
             <dt>Access</dt><dd>{currentLocal ? 'Local editing' : 'Read-only preview'}</dd>
@@ -439,7 +431,7 @@ export function App() {
               <Action icon={Code2} title="Open the baseline and working copy in the VS Code diff editor" onClick={() => void run(async () => {
                 await api('/workspace/open-diff', { id: currentLocal.id }); setNotice('Opened the comparison in VS Code.');
               })}>Diff in VS Code</Action>
-              <Action icon={Upload} disabled={!writable || dirty} title={!writable ? 'Live replacement is gated pending compatibility validation' : dirty ? 'Save browser edits first' : 'Review source push'}
+              <Action icon={Upload} disabled={!writable || dirty} title={!writable ? 'Publishing requires an approved D1 directory and the remote.push capability' : dirty ? 'Save browser edits first' : 'Review source push'}
                 onClick={() => { setPushCompile(false); setPushDialog(true); setDescription(''); }}>Review push</Action>
               {compilable && <Action icon={Workflow} disabled={!writable || dirty} title="Review and verify the push before reviewing compilation"
                 onClick={() => { setPushCompile(true); setPushDialog(true); setDescription(''); }}>Push and compile</Action>}
@@ -465,12 +457,12 @@ export function App() {
         </> : <div className="inline-note">File metadata appears here when a source file is open.</div>}
       </aside>}
     </main> : <main className="view-area">
-      {view === 'sql' && <SqlView server={server} can={can} run={run} begin={beginOperation} operation={activeOperation} />}
-      {view === 'batch' && <BatchView server={server} can={can} run={run} begin={beginOperation} operation={activeOperation} />}
-      {view === 'logs' && <LogsView server={server} settings={settings} run={run} />}
-      {view === 'history' && <HistoryView workspace={workspace} run={run} refresh={reloadWorkspace} writable={settings?.mode === 'simulation'}
+      {view === 'sql' && <SqlView key={server} drafts={drafts.current} server={server} can={can} run={run} begin={beginOperation} operation={activeOperation} />}
+      {view === 'batch' && <BatchView key={server} server={server} can={can} run={run} begin={beginOperation} operation={activeOperation} />}
+      {view === 'logs' && <LogsView key={server} server={server} settings={settings} run={run} />}
+      {view === 'history' && <HistoryView workspace={workspace} run={run} refresh={reloadWorkspace} writable={can('remote.push', 'd1be')} rollbackAllowed={can('remote.rollback', 'd1be')}
         review={showReview} report={setNotice} />}
-      {view === 'settings' && <SettingsView settings={settings} server={server} run={run} update={setSettings} />}
+      {view === 'settings' && <SettingsView key={server} settings={settings} server={server} run={run} update={setSettings} />}
     </main>}
     <section className={`console ${consoleOpen ? '' : 'collapsed'}`} aria-label="Execution console">
       <div className="console-head"><Action icon={Terminal} onClick={() => setConsoleOpen(!consoleOpen)}>Execution Console</Action>
@@ -497,9 +489,9 @@ export function App() {
             if (!reason?.trim()) return;
             await api('/operations/acknowledge', { id: activeOperation.id, reason }); await reloadOperations();
           })}>Record outcome verification</Action>}
-      </> : <><div className="console-meta"><span><i />{connectionLabel(settings, socket)}</span></div><p>Compilation, SQL, and batch output will appear here.</p></>}</div>}
+      </> : <><div className="console-meta"><span><i />{connectionLabel(socket)}</span></div><p>Compilation, SQL, and batch output will appear here.</p></>}</div>}
     </section>
-    <footer className="status"><span><i className={socket ? 'green' : ''} />{connectionLabel(settings, socket)}</span><span><Server size={12} />{server.toUpperCase()}</span>
+    <footer className="status"><span><i className={socket ? 'green' : ''} />{connectionLabel(socket)}</span><span><Server size={12} />{server.toUpperCase()}</span>
       <span><GitPullRequest size={12} />{modified} modified</span>
       <span className="status-right"><Activity size={12} />{running} running</span>
       {current && <span>{(currentLocal?.encoding ?? current.preview.source?.encoding ?? 'Unknown').toUpperCase()} <span className="muted">{currentLocal?.lineEnding ?? current.preview.source?.lineEnding}</span></span>}
@@ -510,7 +502,7 @@ export function App() {
       {views.filter(item => item.label.toLowerCase().includes(paletteText.toLowerCase())).map(({ id, label, icon: Icon }) => <button key={id} onClick={() => { setView(id); setPalette(false); setPaletteText(''); }}><Icon size={16} />{label}<ArrowRight size={14} /></button>)}
     </section></div>}
     {pushDialog && <div className="overlay"><form className="dialog" onSubmit={preparePush}><div className="dialog-title">{pushCompile ? 'Prepare push and compile' : 'Prepare source push'}<Action icon={X} title="Cancel" onClick={() => setPushDialog(false)} /></div>
-      <p>{active}</p><label>Change description<input autoFocus value={description} onChange={event => setDescription(event.target.value)} required maxLength={500} /></label>
+      <p>{active}</p><p>Coordinate with other editors. A concurrent write between the final check and replacement can be lost.</p><label>Change description<input autoFocus value={description} onChange={event => setDescription(event.target.value)} required maxLength={500} /></label>
       <div className="dialog-actions"><button type="submit" className="action primary-action">Verify and review</button></div></form></div>}
     {review && <div className="overlay"><section role="dialog" aria-modal="true" aria-label={review.title} className="dialog review-dialog">
       <div className="dialog-title">{review.title}<Action icon={X} title="Cancel review" disabled={reviewBusy} onClick={() => setReview(null)} /></div>

@@ -59,7 +59,6 @@ export function clientSecurity(host: string) {
     next();
   });
   router.get('/api/session', (req: Request, res: Response) => res.json({ csrf: identify(req)?.csrf }));
-  function refreshTokens() { for (const session of sessions.values()) session.csrf = nonce(); }
-  return { router, origin, secret, refreshTokens, allowUpgrade: (req: IncomingMessage) =>
+  return { router, origin, secret, allowUpgrade: (req: IncomingMessage) =>
     req.url === '/events' && validHost(req) && validOrigin(req) && Boolean(identify(req)) };
 }

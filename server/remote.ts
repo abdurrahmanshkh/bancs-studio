@@ -56,6 +56,7 @@ export interface RemoteAdapter {
   stat(server: ServerId, path: string): Promise<RemoteEntry>;
   read(server: ServerId, path: string, options?: RemoteReadOptions): Promise<RemoteRead>;
   diagnostics(server: ServerId): Promise<RemoteDiagnostics>;
+  verifyReplacement?(server: ServerId, path: string, expected: Replacement): Promise<void>;
   replace(server: ServerId, path: string, candidate: Buffer, expected: Replacement): Promise<RemoteEntry>;
   search(server: ServerId, path: string, query: SearchQuery, signal?: AbortSignal): Promise<SearchResult>;
   run(server: ServerId, action: RemoteAction, options?: RemoteRunOptions): Promise<RemoteRunResult>;
@@ -186,4 +187,3 @@ export async function searchRemote(
 }
 
 export { OpenSshAdapter } from './openssh.js';
-export { SimulationAdapter, type SimulationFailure } from './simulation.js';

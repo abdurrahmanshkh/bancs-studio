@@ -25,8 +25,9 @@ export const serverConfigSchema = z.object({
   timeoutMs: z.number().int().min(500).max(300000), maxBytes: z.number().int().min(1024).max(16 * 1024 * 1024),
   profile: z.enum(['none', 'login']), transfer: z.enum(['sftp', 'legacy']),
   commands: z.partialRecord(z.enum(['compile', 'db2', 'batch', 'restart', 'frontendStart', 'status']), command).optional(),
+  plainFileWriteRoots: z.array(absolutePosix).max(16).optional(),
   dbReadOnlyVerified: z.boolean().optional(),
-}).refine(server => [server.home, server.root, ...Object.values(server.aliases), ...server.logRoots].every(
+}).refine(server => [server.home, server.root, ...Object.values(server.aliases), ...server.logRoots, ...(server.plainFileWriteRoots ?? [])].every(
   path => server.allowedRoots.some(root => root === '/' || path === root || path.startsWith(root + '/')),
 ), 'Home, region root, aliases and log roots must be within an allowed root');
 export type ServerConfig = z.infer<typeof serverConfigSchema>;
@@ -51,7 +52,7 @@ export function defaultConfig(): Config {
       data: 'inst/001/data', file: 'inst/001/data/file',
     }).map(([alias, path]) => [alias, `${root}/${path}`]));
     return {
-      alias: `${region}be`, name: `${region.toUpperCase()} Backend`, root, home: aliases.home,
+      alias: `${region}be`, ...(region === 'd1' ? { commands: { compile: 'compilecob', restart: 'ks' } } : {}), name: `${region.toUpperCase()} Backend`, root, home: aliases.home,
       aliases, allowedRoots: [root], logRoots: [aliases.spool, aliases.out],
       timeoutMs: 15000, maxBytes: 4 * 1024 * 1024, profile: 'none', transfer: 'sftp',
     };
@@ -64,7 +65,7 @@ export function defaultConfig(): Config {
       timeoutMs: 15000, maxBytes: 4 * 1024 * 1024, profile: 'none', transfer: 'sftp',
     };
   };
-  return { mode: 'simulation', enabled: [], storageApproved: false, retention: { ...defaultRetention },
+  return { mode: 'development', enabled: ['remote.list', 'remote.read', 'remote.search', 'remote.download', 'workspace.checkout', 'workspace.edit', 'logs.read'], storageApproved: false, retention: { ...defaultRetention },
     servers: { d1be: backend('d1'), d2be: backend('d2'), d1fe: frontend('d1'), d2fe: frontend('d2') } };
 }
 
@@ -80,7 +81,10 @@ export function capabilityAllowed(config: Config, server: ServerId, cap: Capabil
   if (server === 'd2be' && !inspection.includes(cap)) return false;
   if (cap === 'sql.persistentSession' || cap === 'remote.create') return false;
   if (config.mode === 'simulation') return true;
-  if (['remote.push', 'remote.create', 'remote.rollback', 'sql.mutate'].includes(cap)) return false;
+  if (cap === 'remote.push' || cap === 'remote.rollback') {
+    if (server !== 'd1be' || !config.servers.d1be.plainFileWriteRoots?.length || !config.enabled.includes('remote.push')) return false;
+  }
+  if (cap === 'sql.mutate') return false;
   if (!config.storageApproved || !config.enabled.includes(cap)) return false;
   if (cap === 'sql.read' && config.servers[server].dbReadOnlyVerified !== true) return false;
   if (config.mode === 'read-only' && !inspection.includes(cap) && !localWork.includes(cap)) return false;

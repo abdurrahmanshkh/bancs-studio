@@ -50,7 +50,7 @@ export async function download(server: string, path: string, name: string) {
   setTimeout(() => URL.revokeObjectURL(href), 5000);
 }
 
-export function watchEvents(callback: (event: { type: string; environmentChanged?: boolean }) => void, state: (connected: boolean) => void) {
+export function watchEvents(callback: (event: { type: string }) => void, state: (connected: boolean) => void) {
   let stopped = false;
   let timer: number;
   let socket: WebSocket | undefined;

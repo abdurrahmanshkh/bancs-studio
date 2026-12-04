@@ -2,7 +2,7 @@ import { link, mkdtemp, readFile, rm, unlink, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defaultConfig } from '../shared/config.js';
+import { fixtureConfig } from './fixture.js';
 import type { StudioEvent } from '../shared/contracts.js';
 import { SimulationAdapter } from '../server/simulation.js';
 import { classifyFile, codeArguments, sha256, windowsLocalName, Workspace } from '../server/workspace.js';
@@ -12,14 +12,14 @@ const replacement = '       IDENTIFICATION DIVISION.\n       PROGRAM-ID. REVIEWE
 
 describe('managed workspace and explicit push', () => {
   let directory: string;
-  let settings: ReturnType<typeof defaultConfig>;
+  let settings: ReturnType<typeof fixtureConfig>;
   let adapter: SimulationAdapter;
   let workspace: Workspace;
   let events: StudioEvent[];
 
   beforeEach(async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'bancs-workspace-'));
-    settings = defaultConfig();
+    settings = fixtureConfig();
     events = [];
     adapter = new SimulationAdapter(settings);
     workspace = new Workspace(directory, () => settings, () => adapter, (event) => events.push(event));

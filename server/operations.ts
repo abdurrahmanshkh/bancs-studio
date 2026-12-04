@@ -184,44 +184,43 @@ export class Operations {
   }
 
   private async recover(): Promise<void> {
-    for (const mode of ['simulation', 'live'] as const) {
-      const latest = new Map<string, JournalRecord>();
-      try {
-        const source = createReadStream(this.journalPath(mode), { encoding: 'utf8' });
-        for await (const line of createInterface({ input: source, crlfDelay: Infinity })) {
-          let record: JournalRecord;
-          try {
-            record = JSON.parse(line) as JournalRecord;
-          } catch {
-            // An interrupted append may leave an unusable trailing record.
-            continue;
-          }
-          if (typeof record?.id !== 'string' || record.mode !== mode) continue;
-          latest.delete(record.id);
-          latest.set(record.id, record);
-          if (latest.size > 500) {
-            const firstTerminal = [...latest.values()].find(item => ending.has(item.state) && !isUnresolved(item));
-            if (firstTerminal) latest.delete(firstTerminal.id);
-          }
+    const mode = this.adapter().mode;
+    const latest = new Map<string, JournalRecord>();
+    try {
+      const source = createReadStream(this.journalPath(mode), { encoding: 'utf8' });
+      for await (const line of createInterface({ input: source, crlfDelay: Infinity })) {
+        let record: JournalRecord;
+        try {
+          record = JSON.parse(line) as JournalRecord;
+        } catch {
+          // An interrupted append may leave an unusable trailing record.
+          continue;
         }
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-      for (const { mutates, ...record } of latest.values()) {
-        const op: Operation = { ...record, stdout: '', stderr: '' };
-        if (!ending.has(op.state)) {
-          const uncertain = mutates && (op.state === 'RUNNING' || op.state === 'CANCELLATION_REQUESTED');
-          op.state = uncertain ? 'RECOVERY_REQUIRED' : 'CANCELLED';
-          op.details = uncertain ? 'The app stopped while a mutation was running. Verify the remote outcome before repeating it.' : 'The application stopped before this operation completed.';
-          op.updatedAt = now();
-          op.endedAt = op.updatedAt;
-          await this.write(op, mutates);
-          if (uncertain) this.emit({ type: 'RECOVERY_REQUIRED', id: op.id, operation: op });
-        } else if (isUnresolved(op)) {
-          op.details = 'Verify the remote outcome before repeating this operation.';
+        if (typeof record?.id !== 'string' || record.mode !== mode) continue;
+        latest.delete(record.id);
+        latest.set(record.id, record);
+        if (latest.size > 500) {
+          const firstTerminal = [...latest.values()].find(item => ending.has(item.state) && !isUnresolved(item));
+          if (firstTerminal) latest.delete(firstTerminal.id);
         }
-        this.records.set(op.id, op);
       }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    for (const { mutates, ...record } of latest.values()) {
+      const op: Operation = { ...record, stdout: '', stderr: '' };
+      if (!ending.has(op.state)) {
+        const uncertain = mutates && (op.state === 'RUNNING' || op.state === 'CANCELLATION_REQUESTED');
+        op.state = uncertain ? 'RECOVERY_REQUIRED' : 'CANCELLED';
+        op.details = uncertain ? 'The app stopped while a mutation was running. Verify the remote outcome before repeating it.' : 'The application stopped before this operation completed.';
+        op.updatedAt = now();
+        op.endedAt = op.updatedAt;
+        await this.write(op, mutates);
+        if (uncertain) this.emit({ type: 'RECOVERY_REQUIRED', id: op.id, operation: op });
+      } else if (isUnresolved(op)) {
+        op.details = 'Verify the remote outcome before repeating this operation.';
+      }
+      this.records.set(op.id, op);
     }
   }
 

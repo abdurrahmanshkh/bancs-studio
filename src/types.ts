@@ -16,7 +16,7 @@ export type FileRecord = {
   localHash?: string; baselineHash?: string; profile?: string; status: string; checkedAt?: string;
 };
 export type FileDetail = FileRecord & Partial<Source> & {
-  dependencies?: { name: string; kind: string; line: number }[];
+  byteSize?: number; dependencies?: { name: string; kind: string; line: number }[];
   warnings?: { line: number; message: string }[];
 };
 export type SearchHit = { path: string; text: string; line?: number };

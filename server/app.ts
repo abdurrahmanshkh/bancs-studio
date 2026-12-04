@@ -1,17 +1,15 @@
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import { capabilityAllowed, customAliasSchema, requireCapability, serverId, settingsSchema } from '../shared/config.js';
-import { simulationFailures } from '../shared/options.js';
 import { AppError } from '../shared/contracts.js';
 import type { StudioEvent } from '../shared/contracts.js';
 import { Operations } from './operations.js';
 import { resolveRemotePath, translateRemotePath } from './paths.js';
-import { OpenSshAdapter, SimulationAdapter } from './remote.js';
+import { OpenSshAdapter } from './remote.js';
 import type { RemoteAdapter, RemoteListing } from './remote.js';
 import type { SshTransport } from './openssh.js';
 import { clientSecurity } from './session.js';
@@ -45,7 +43,7 @@ const operationInput = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('sql'), server: serverId, sql: queryText }).strict(),
 ]);
 
-export async function createStudio(settings: Settings, host: string, transport?: SshTransport) {
+export async function createStudio(settings: Settings, host: string, transport?: SshTransport, testAdapter?: RemoteAdapter) {
   const app = express();
   app.disable('x-powered-by');
   const http = createServer(app);
@@ -72,9 +70,7 @@ export async function createStudio(settings: Settings, host: string, transport?:
     }
   };
   const config = settings.current;
-  let adapter: RemoteAdapter = config().mode === 'simulation'
-    ? new SimulationAdapter(config(), join(settings.vault, 'simulation'))
-    : new OpenSshAdapter(config(), transport, () => config().storageApproved);
+  const adapter = testAdapter ?? new OpenSshAdapter(config(), transport, () => config().storageApproved);
   const workspace = new Workspace(settings.vault, config, () => adapter, emit);
   await workspace.init();
   const operations = new Operations(settings.vault, config, () => adapter, emit);
@@ -90,58 +86,30 @@ export async function createStudio(settings: Settings, host: string, transport?:
   }
   const pathOf = (input: z.infer<typeof serverPath>) => resolveRemotePath(config().servers[input.server], input.path, input.base);
   app.use(security.router);
-  let switching = false;
-  let activeRequests = 0;
-  let generation = 0;
-  app.use('/api', (_req, res, next) => { res.locals.generation = generation; next(); });
   app.use('/api', express.json({ limit: '20mb' }));
-  app.use('/api', (_req, res, next) => {
-    if (switching || res.locals.generation !== generation) throw new AppError('The environment is switching. Retry in a moment.', 409);
-    next();
-  });
   function route(method: 'get' | 'post', path: string, handler: (req: Request, res: Response) => unknown) {
-    app[method](path, async (req, res) => {
-      activeRequests++;
-      try { await handler(req, res); } finally { activeRequests--; }
-    });
+    app[method](path, handler);
   }
-  app.post('/api/environment', async (req, res) => {
-    const { environment } = z.object({ environment: z.enum(['simulation', 'd1be']) }).strict().parse(req.body);
-    if (activeRequests || operations.busy) throw new AppError('An operation is in progress. Switch environments when it finishes.', 409);
-    switching = true;
-    try {
-      const live = environment === 'd1be';
-      const preset = settings.editingPreset(live);
-      const next = live ? new OpenSshAdapter(preset, transport) : new SimulationAdapter(preset, join(settings.vault, 'simulation'));
-      const source = preset.servers.d1be.aliases.src ?? preset.servers.d1be.home;
-      const listing = live ? await next.list('d1be', source) : null;
-      await settings.activate(preset);
-      adapter = live ? new OpenSshAdapter(preset, transport, () => config().storageApproved) : next;
-      directoryCache.clear();
-      if (listing) directoryCache.set('d1be:' + source, { value: listing, time: Date.now() });
-      generation++;
-      security.refreshTokens();
-      res.json(settings.describe());
-      emit({ type: 'CONFIG_UPDATED', environmentChanged: true });
-    } finally { switching = false; }
+  route('post', '/api/config/approve-storage', async (_req, res) => {
+    res.json(await settings.approveStorage());
+    emit({ type: 'CONFIG_UPDATED' });
   });
   route('get', '/api/config', (_req, res) => res.json(settings.describe()));
   route('post', '/api/config', async (req, res) => {
     res.json(await settings.update(settingsSchema.parse(req.body)));
     emit({ type: 'CONFIG_UPDATED' });
   });
+  route('post', '/api/config/enable-source-publishing', async (req, res) => {
+    const { path } = z.object({ path: pathInput }).strict().parse(req.body);
+    res.json(await settings.enableSourcePublishing(path));
+    emit({ type: 'CONFIG_UPDATED' });
+  });
   route('post', '/api/config/aliases', async (req, res) => {
     res.json(await settings.updateAlias(customAliasSchema.parse(req.body)));
     emit({ type: 'CONFIG_UPDATED' });
   });
-  route('post', '/api/simulation/scenario', (req, res) => {
-    if (!(adapter instanceof SimulationAdapter)) throw new AppError('Scenarios are available only in simulation mode.', 403);
-    const { scenario } = z.object({ scenario: z.enum(simulationFailures) }).strict().parse(req.body);
-    adapter.failNext(scenario);
-    res.json({ scenario });
-  });
   route('post', '/api/config/disable-live', async (_req, res) => {
-    res.json(await settings.update({ mode: 'simulation', enabled: [], storageApproved: false }, true));
+    res.json(await settings.update({ mode: config().mode === 'simulation' ? 'development' : config().mode, enabled: config().enabled, storageApproved: false }, true));
     emit({ type: 'CONFIG_UPDATED' });
   });
   route('post', '/api/vault/clear-cache', async (req, res) => {
@@ -177,7 +145,11 @@ export async function createStudio(settings: Settings, host: string, transport?:
       directoryCache.set(key, { value, time });
       res.json({ ...value, cached: false, stale: false, observedAt: time });
     } catch (error) {
-      if (!cache) throw error;
+      if (!cache || !(error instanceof AppError) || !['SSH_TIMEOUT', 'SSH_DISCONNECTED'].includes(error.code)) {
+        directoryCache.delete(key);
+        throw error;
+      }
+      requireCapability(config(), input.server, 'remote.list');
       res.json({ ...cache.value, cached: true, stale: true, observedAt: cache.time });
     }
   });
@@ -227,7 +199,8 @@ export async function createStudio(settings: Settings, host: string, transport?:
       for (const name of [...new Set([...a.keys(), ...b.keys()])].sort()) {
         const primary = a.get(name);
         const secondary = b.get(name);
-        let status = !primary ? 'Target only' : !secondary ? 'Source only' :
+        let status = !primary ? (left.truncated ? 'Missing from partial source listing' : 'Target only') :
+          !secondary ? (right.truncated ? 'Missing from partial target listing' : 'Source only') :
           primary.type !== secondary.type ? 'Different entry types' : primary.type === 'directory' ? 'Directory in both regions' :
             primary.size !== secondary.size ? 'Different sizes' : 'Matching type and size';
         if (canVerify && compared < 24 && primary?.type === 'file' && secondary?.type === 'file'

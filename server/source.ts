@@ -1,4 +1,4 @@
-import { createTwoFilesPatch, diffArrays, diffLines } from 'diff';
+import { diffArrays, formatPatch, structuredPatch } from 'diff';
 import iconv from 'iconv-lite';
 import { AppError } from '../shared/contracts.js';
 
@@ -170,14 +170,15 @@ export function textDiff(before: string, after: string, path: string) {
   const right = after.replace(/\r\n|\r/g, '\n');
   let added = 0;
   let removed = 0;
-  const differences = diffLines(left, right, { timeout: 1_500 });
-  if (!differences) return { added: null, removed: null, patch: '' };
-  for (const change of differences) {
-    if (change.added) added += change.count;
-    if (change.removed) removed += change.count;
+  const patch = structuredPatch(path, path, left, right, 'before', 'after', { timeout: 1_500 });
+  if (!patch) return { added: null, removed: null, patch: '' };
+  for (const hunk of patch.hunks) {
+    for (const line of hunk.lines) {
+      if (line.startsWith('+')) added++;
+      if (line.startsWith('-')) removed++;
+    }
   }
-  const patch = createTwoFilesPatch(path, path, left, right, 'before', 'after', { timeout: 1_500 });
-  return patch === undefined ? { added: null, removed: null, patch: '' } : { added, removed, patch };
+  return { added, removed, patch: formatPatch(patch) };
 }
 
 function records(text: string): string[] {

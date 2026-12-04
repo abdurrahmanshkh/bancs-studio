@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defaultConfig } from '../shared/config.js';
+import { fixtureConfig } from './fixture.js';
 import { AppError, type StudioEvent } from '../shared/contracts.js';
 import { Operations, sanitizeOutput } from '../server/operations.js';
 import type { RemoteAdapter, RemoteRunResult } from '../server/remote.js';
@@ -18,7 +18,7 @@ afterEach(async () => {
 async function fixture() {
   const dir = await mkdtemp(join(tmpdir(), 'bancs-operations-tests-'));
   directories.push(dir);
-  const config = defaultConfig();
+  const config = fixtureConfig();
   const adapter = new SimulationAdapter(config);
   const events: StudioEvent[] = [];
   const ops = new Operations(dir, () => config, () => adapter, event => events.push(event));

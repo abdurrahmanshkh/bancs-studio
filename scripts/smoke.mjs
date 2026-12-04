@@ -5,9 +5,9 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright-core';
-import { apiErrors, createStudio } from '../server/app.ts';
+import { apiErrors } from '../server/app.ts';
 import { mountFrontend } from '../server/frontend.ts';
-import { Settings } from '../server/settings.ts';
+import { fixtureStudio } from '../tests/fixture.ts';
 
 async function freePort() {
   const socket = createServer();
@@ -30,10 +30,7 @@ try {
   const port = await freePort();
   const host = `127.0.0.1:${port}`;
   const origin = `http://${host}`;
-  studio = await createStudio(await Settings.load(path), host, async () => ({
-    exitCode: 0, stdout: Buffer.from(['f', '10', '1700000000', '640', '1000', '1000', '1', 'SWITCH-TEST.cbl', 'V', ''].join('\0')),
-    stderr: Buffer.alloc(0), truncated: false,
-  }));
+  studio = await fixtureStudio(path, host);
   closeFrontend = await mountFrontend(studio.app, process.env.BANCS_TEST_DEV === '1', path);
   studio.app.use(apiErrors);
   await new Promise(resolve => studio.http.listen(port, '127.0.0.1', resolve));
@@ -49,14 +46,16 @@ try {
     else { blocked.push(url); await route.abort(); }
   });
   await page.goto(`${origin}/#launch=${studio.launchSecret}`);
-  await page.getByRole('combobox', { name: 'Environment' }).waitFor();
-  assert.equal(await page.getByRole('combobox', { name: 'Environment' }).inputValue(), 'simulation');
+  await page.locator('header select').waitFor();
+  assert.equal(await page.locator('header select').count(), 1);
+  assert.equal(await page.getByRole('combobox', { name: 'Active server' }).inputValue(), 'd1be');
+  await page.getByRole('button', { name: 'ACCTDEMO.cbl', exact: true }).click();
   await page.locator('.view-lines').getByText('IDENTIFICATION', { exact: false }).first().waitFor();
   assert.equal(new URL(page.url()).hash, '');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1366);
   if (process.env.BANCS_TEST_SCREENSHOT) await page.screenshot({ path: process.env.BANCS_TEST_SCREENSHOT });
 
-  await page.getByRole('button', { name: 'Checkout', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit working copy', exact: true }).click();
   await page.getByText('Local working copy', { exact: true }).waitFor();
   const code = page.locator('.view-line').first();
   await code.click();
@@ -76,7 +75,7 @@ try {
   await page.getByRole('button', { name: 'Verify and review' }).click();
   await page.getByRole('dialog', { name: 'Review source push' }).getByText(/BROWSER SMOKE/).waitFor();
   await page.getByRole('button', { name: 'Confirm operation' }).click();
-  await page.getByText('Push verified against the simulation server.').waitFor();
+  await page.getByText('Server copy verified.').waitFor();
   await page.getByRole('button', { name: 'Review remote compile', exact: true }).click();
   await page.getByRole('dialog', { name: 'Review compile' }).getByRole('textbox').fill('CONFIRM');
   await page.getByRole('button', { name: 'Confirm operation' }).click();
@@ -100,21 +99,13 @@ try {
   await page.getByRole('button', { name: 'Code & Diff', exact: true }).click();
   await page.getByRole('combobox', { name: 'Active server' }).selectOption('d2be');
   await page.getByText('READ ONLY', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'ACCTDEMO.cbl', exact: true }).click();
   await page.getByText('Read-only preview', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Checkout', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Edit working copy', exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Compare', exact: true }).click();
   await page.locator('.monaco-diff-editor').waitFor();
   await page.setViewportSize({ width: 1920, height: 1080 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 1920);
-  const environment = page.getByRole('combobox', { name: 'Environment' });
-  page.on('dialog', dialog => dialog.accept());
-  await environment.selectOption('d1be');
-  await page.getByRole('button', { name: 'SWITCH-TEST.cbl', exact: true }).waitFor();
-  assert.equal(await environment.inputValue(), 'd1be');
-  assert.equal(await page.getByRole('combobox', { name: 'Active server' }).inputValue(), 'd1be');
-  await environment.selectOption('simulation');
-  await page.getByRole('button', { name: 'Checkout', exact: true }).waitFor();
-  assert.equal(await environment.inputValue(), 'simulation');
   assert.deepEqual(blocked, []);
   assert.deepEqual(errors, []);
   console.info('Edge smoke passed: authenticated launch, Monaco, checkout/edit/push, compiler, DB2 and DDL, CAT outputs, and D2 comparison at both laptop sizes.');

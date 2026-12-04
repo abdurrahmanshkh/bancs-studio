@@ -9,12 +9,17 @@ export class Settings {
   private disabled = false;
   private writes = Promise.resolve();
 
-  private constructor(readonly vault: string, private active: Config, private pending: Config) {}
+  constructor(readonly vault: string, private active: Config, private pending: Config = active) {}
 
   static async load(vault: string): Promise<Settings> {
     const path = join(vault, 'config.json');
     const parsed = configSchema.safeParse(await readJson<unknown>(path, null) ?? defaultConfig());
     if (!parsed.success) throw new AppError('Invalid config.json. Review the Windows setup guide and validate the local configuration.', 500, 'CONFIG_INVALID');
+    if (parsed.data.mode === 'simulation') {
+      const defaults = defaultConfig();
+      parsed.data.servers.d1be.commands = { ...defaults.servers.d1be.commands, ...parsed.data.servers.d1be.commands };
+      Object.assign(parsed.data, { mode: defaults.mode, enabled: defaults.enabled, storageApproved: false });
+    }
     await writeJson(path, parsed.data);
     return new Settings(vault, parsed.data, parsed.data);
   }
@@ -31,40 +36,51 @@ export class Settings {
         retention: this.pending.retention ?? defaultRetention },
       availability: Object.fromEntries(serverIds.map(id => [id, capabilities.filter(cap => capabilityAllowed(current, id, cap))])),
       pendingAliases: Object.fromEntries(serverIds.map(id => [id, this.pending.servers[id].aliases])),
-      servers: Object.fromEntries(Object.entries(servers).map(([id, { alias, name, home, root, aliases, allowedRoots, logRoots, profile, transfer }]) =>
-        [id, { alias, name, home, root, aliases, allowedRoots, logRoots, profile, transfer }])),
+      servers: Object.fromEntries(Object.entries(servers).map(([id, { alias, name, home, root, aliases, allowedRoots, logRoots, profile, transfer, plainFileWriteRoots }]) =>
+        [id, { alias, name, home, root, aliases, allowedRoots, logRoots, profile, transfer, plainFileWriteRoots }])),
     };
   }
 
-  private async save(change: (config: Config) => Config) {
+  private async save(change: (config: Config) => Config, approveActive = false) {
     const save = this.writes.catch(() => undefined).then(async () => {
+      const hadPending = this.pending !== this.active;
       const next = change(this.pending);
       await writeJson(join(this.vault, 'config.json'), next);
       this.pending = next;
+      if (approveActive) this.active = hadPending ? { ...this.active, storageApproved: true } : next;
     });
     this.writes = save;
     await save;
     return this.describe();
   }
 
-  editingPreset(live: boolean): Config {
-    return { ...this.active, mode: live ? 'development' : 'simulation', storageApproved: live,
-      enabled: live ? ['remote.list', 'remote.read', 'remote.search', 'workspace.checkout', 'workspace.edit'] : [] };
-  }
-
-  async activate(preset: Config) {
-    // Preserve separately staged server profiles and retention preferences.
-    const hadPending = this.pending !== this.active;
-    await this.save(previous => ({ ...previous, mode: preset.mode, enabled: preset.enabled, storageApproved: preset.storageApproved }));
-    this.active = hadPending ? preset : this.pending;
-    this.disabled = false;
+  async approveStorage() {
+    if (this.disabled) throw new AppError('Restart Studio to restore access.', 409);
+    return this.save(previous => ({ ...previous, storageApproved: true }), true);
   }
 
   async update(input: z.infer<typeof settingsSchema>, emergency = false) {
     if (emergency) this.disabled = true;
-    if (input.mode !== 'simulation' && !input.storageApproved) throw new AppError('Authorise local storage and usage before enabling live mode.');
-    if (this.disabled && input.mode !== 'simulation') throw new AppError('Live access is disabled. Restart before configuring a live mode.', 409);
+    if (input.mode === 'simulation') throw new AppError('Choose a live access profile.');
+    if (!emergency && !input.storageApproved) throw new AppError('Authorise local storage and usage before enabling live mode.');
+    if (this.disabled && !emergency) throw new AppError('Live access is disabled. Restart before configuring a live mode.', 409);
     return this.save(config => ({ ...config, ...input, enabled: [...new Set(input.enabled)] }));
+  }
+
+  async enableSourcePublishing(expectedPath: string) {
+    return this.save(config => {
+      const officeSource = defaultConfig().servers.d1be.aliases.src;
+      if (this.disabled || !this.active.storageApproved || !config.storageApproved || config.mode === 'read-only') {
+        throw new AppError('Approve office access in a development profile before configuring publishing.', 403);
+      }
+      if (expectedPath !== officeSource || config.servers.d1be.aliases.src !== officeSource ||
+          this.active.servers.d1be.aliases.src !== officeSource || config.servers.d1be.plainFileWriteRoots?.length) {
+        throw new AppError('Use the trusted vault configuration for custom publishing directories.', 409);
+      }
+      const profile = { ...config.servers.d1be, plainFileWriteRoots: [officeSource] };
+      return configSchema.parse({ ...config, servers: { ...config.servers, d1be: profile },
+        enabled: [...new Set([...config.enabled, 'remote.push', 'remote.rollback'])] });
+    });
   }
 
   async updateAlias(input: z.infer<typeof customAliasSchema>) {

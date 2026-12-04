@@ -24,7 +24,7 @@
 ## Source changes and recovery
 
 - **Remote version changed.** Refresh the working copy’s verified status. Compare baseline, working copy and current remote version before preparing a new candidate. Resolve conflict markers and confirm the new review shows the source you intend to use.
-- **Temporary upload failed.** In simulation a failed staging transfer, checksum or metadata check preserves the original. A stale confirmation requires a new review and a fresh token. Live replacement remains gated.
+- **Temporary upload failed.** A failed pre-replacement checksum or metadata check leaves the original in place. Check the approved directory, ownership, write permissions and metadata support. A stale confirmation requires a new review. Reconcile any unknown outcome in History before retrying.
 - **Upload outcome unknown.** Open the operation record and reconcile it against the currently observed server checksum. The candidate checksum indicates the replacement occurred. The original checksum indicates the original is currently present. A different checksum requires investigation with the source owner. Preserve the exact snapshots, journal and any edits made after preparation.
 - **Working copy or manifest recovery.** Inspect recovery notices after startup. Preserve the vault while investigating a broken manifest or missing snapshot. A checked-out file can contain edits that are absent from the current baseline or remote file.
 

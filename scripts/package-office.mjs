@@ -8,10 +8,10 @@ const dependencies = Object.entries(lock.packages).filter(([path, info]) =>
   /^node_modules\/(?:@[^/]+\/)?[^/]+$/.test(path) && !info.dev && !clientOnly.has(path.slice('node_modules/'.length))
 ).map(([path]) => path);
 
-const files = ['Start BaNCS Studio.cmd', 'package.json', 'dist/server', 'dist/shared', 'dist/client', 'docs', 'README.md', ...dependencies];
+const files = ['Start BaNCS Studio.cmd', 'package.json', 'dist/server', 'dist/shared', 'dist/client', 'docs', 'config.example.json', 'README.md', ...dependencies];
 const temporary = `dist/office-${randomUUID()}.zip`;
 try {
-  const archive = spawnSync('tar.exe', ['-a', '-cf', temporary, '-T', '-'], {
+  const archive = spawnSync('tar.exe', ['-a', '-cf', temporary, '--exclude=dist/server/simulation.*', '-T', '-'], {
     input: files.join('\n') + '\n', stdio: ['pipe', 'inherit', 'inherit'], windowsHide: true,
   });
   if (archive.error) throw archive.error;

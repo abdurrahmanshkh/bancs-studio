@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import posix from 'node:path/posix';
 import { StringDecoder } from 'node:string_decoder';
@@ -10,7 +11,8 @@ import {
   type RemoteEntry, type RemoteReadOptions, type RemoteRunOptions, type RemoteRunResult, type Replacement, type SearchQuery,
 } from './remote.js';
 
-export interface SshRequest extends Pick<RemoteRunOptions, 'signal' | 'onOutput' | 'input'> {
+export interface SshRequest extends Pick<RemoteRunOptions, 'signal' | 'onOutput'> {
+  input?: string | Buffer;
   argv: string[];
   timeoutMs: number;
   outputLimit: number;
@@ -168,22 +170,97 @@ hold_directory "$1"
 check_parent "$1"
 `;
 
-const runScript = guardedShell + String.raw`
+// Named BaNCS handlers must resolve to standalone absolute executables in the site's PATH.
+const resolveHandler = String.raw`
+resolve_handler() {
+  case "$1" in
+    compilecob|ks) handler=$(command -v "$1") || return 1 ;;
+    *) handler=$1 ;;
+  esac
+  case "$handler" in /*) [ -f "$handler" ] && [ -x "$handler" ] ;; *) return 1 ;; esac
+}
+`;
+const runScript = guardedShell + resolveHandler + String.raw`
 hold_directory "$1"
 action=$2
 shift 2
-[ -f "$1" ] && [ -x "$1" ] || deny unsupported
+resolve_handler "$1" || deny unsupported
 cd -P -- "$parent_fd" || deny permission
 if [ "$action" = batch ] || [ "$action" = compile ]; then
   [ ! -L "$2" ] && [ -f "$2" ] || deny type
   if [ "$action" = batch ]; then [ -x "$2" ] || deny permission; fi
 fi
-exec "$@"
+shift
+exec "$handler" "$@"
 `;
 
-const utilities = ['find', 'stat', 'realpath', 'readlink', 'grep', 'head', 'tail', 'dd', 'sha256sum', 'cksum', 'wc', 'mktemp', 'mv', 'chmod'];
+const checkReplacement = guardedShell + String.raw`
+set -f
+umask 077
+for utility in getfattr getfacl lsattr sha256sum mktemp chgrp chmod mv stat sync id cat grep rm; do need "$utility"; done
+parent=$1
+name=$2
+old_hash=$3
+expected="$4:$5:$6:1"
+hold_directory "$parent"
+file="$parent_fd/$name"
+[ ! -L "$file" ] && [ -f "$file" ] && [ -w "$file" ] || deny type
+[ "$(id -u)" = "$5" ] || deny metadata
+plain_file() {
+  [ ! -L "$1" ] && [ -f "$1" ] || deny type
+  attrs=$(getfattr -h -d -m - --absolute-names -- "$1" 2>&1) || deny metadata
+  [ -z "$attrs" ] || deny metadata
+  acl=$(getfacl -cpE -- "$1" 2>&1) || deny metadata
+  printf '%s\n' "$acl" | grep -Eqv '^(user|group|other)::[r-][w-][x-]$'
+  [ "$?" = 1 ] || deny metadata
+  flags=$(lsattr -pd "$1" 2>&1) || deny metadata
+  set -- $flags
+  [ "$1" = 0 ] || deny metadata
+  case "$2" in ''|*[!-e]*) deny metadata ;; esac
+}
+checksum() {
+  digest=$(sha256sum < "$1") || deny changed
+  [ "$digest" = "$2  -" ] || deny changed
+}
+metadata() {
+  [ "$(stat --printf='%a:%u:%g:%h' -- "$1")" = "$expected" ] || deny metadata
+}
+plain_file "$file"
+metadata "$file"
+stamp='%d:%i:%s:%f:%u:%g:%h:%y:%z'
+before=$(stat --printf="$stamp" -- "$file") || deny changed
+checksum "$file" "$old_hash"
+[ "$(stat --printf="$stamp" -- "$file")" = "$before" ] || deny changed
+check_parent "$parent"
+`;
+
+const replacementScript = checkReplacement + String.raw`
+new_hash=$7
+tmp=$(mktemp -- "$parent_fd/.bancs-studio.XXXXXXXXXX") || deny permission
+trap 'rm -f -- "$tmp"' EXIT
+trap 'exit 72' HUP INT TERM
+cat > "$tmp" || deny permission
+checksum "$tmp" "$new_hash"
+chgrp --reference="$file" -- "$tmp" && chmod --reference="$file" -- "$tmp" || deny metadata
+plain_file "$tmp"
+metadata "$tmp"
+staged=$(stat --printf="$stamp" -- "$tmp") || deny changed
+sync -d "$tmp" || deny unsupported
+check_parent "$parent"
+checksum "$file" "$old_hash"
+checksum "$tmp" "$new_hash"
+[ "$(stat --printf="$stamp" -- "$tmp")" = "$staged" ] || deny changed
+[ "$(stat --printf="$stamp" -- "$file")" = "$before" ] || deny changed
+mv -fT -- "$tmp" "$file" || exit 72
+trap - EXIT
+( check_parent "$parent" && plain_file "$file" && metadata "$file" && checksum "$file" "$new_hash" ) || exit 72
+sync -f "$parent_fd" || exit 72
+stat --printf="$stat_format" -- "$file" || exit 72
+`;
+
+const utilities = ['getfattr', 'getfacl', 'lsattr', 'sync', 'find', 'stat', 'realpath', 'readlink', 'grep', 'head', 'tail', 'dd', 'sha256sum', 'cksum', 'wc', 'mktemp', 'mv', 'chmod'];
 const actions = ['compile', 'db2', 'batch', 'restart', 'frontendStart', 'status'] as const;
-const diagnosticScript = String.raw`
+const diagnosticScript = resolveHandler + String.raw`
 export LC_ALL=C
 printf '%s\0' "$(uname -s 2>/dev/null || printf 'Unknown')"
 if [ -d "$1" ] && [ -r "$1" ] && [ -x "$1" ]; then printf '1\0'; else printf '0\0'; fi
@@ -195,7 +272,7 @@ while [ "$1" != "--" ]; do
 done
 shift
 for item do
-  if [ -n "$item" ] && [ -f "$item" ] && [ -x "$item" ]; then printf '1\0'; else printf '0\0'; fi
+  if resolve_handler "$item"; then printf '1\0'; else printf '0\0'; fi
 done
 `;
 
@@ -203,12 +280,14 @@ const executablePath = /^\/(?!\/)[\w./+-]+$/u;
 const genericExecutables = new Set(['sh', 'bash', 'dash', 'fish', 'ksh', 'zsh', 'csh', 'tcsh', 'busybox', 'env', 'sudo']);
 function approvedExecutable(config: ServerConfig, action: RemoteAction): string | undefined {
   const value = config.commands?.[action];
+  if ((action === 'compile' && value === 'compilecob') || (action === 'restart' && value === 'ks')) return value;
   return value && executablePath.test(value) && posix.normalize(value) === value && !genericExecutables.has(posix.basename(value))
     ? value : undefined;
 }
 
 const errorCodes: Record<string, [string, number, string]> = {
   unsupported: ['Remote shell or utility options are incompatible with the verified operation.', 501, 'REMOTE_UNSUPPORTED'],
+  metadata: ['Replacement is limited to owned plain files with standard permissions and no extended attributes, special flags or ACLs.', 409, 'METADATA_UNSUPPORTED'],
   missing: ['Remote path was not found.', 404, 'REMOTE_MISSING'],
   type: ['Unexpected remote file type.', 400, 'REMOTE_TYPE'],
   symlink: ['Remote path resolves through a symlink or changed during verification.', 403, 'SYMLINK_DENIED'],
@@ -306,13 +385,13 @@ export class OpenSshAdapter implements RemoteAdapter {
   private inflight = 0;
 
   constructor(config: Config, private readonly transport: SshTransport = defaultTransport,
-    private readonly liveEnabled: () => boolean = () => true) {
+    private readonly liveEnabled: () => boolean = () => config.storageApproved) {
     this.config = configSchema.parse(config);
   }
 
   private server(server: ServerId): ServerConfig {
     if (!Object.hasOwn(this.config.servers, server)) throw new AppError('Unknown server.', 400, 'SERVER_DENIED');
-    if (!this.liveEnabled() || !this.config.storageApproved || this.config.mode === 'simulation') {
+    if (!this.liveEnabled() || this.config.mode === 'simulation') {
       throw new AppError('Approve local storage and configure a live mode before connecting.', 403, 'CAPABILITY_DISABLED');
     }
     return this.config.servers[server];
@@ -326,7 +405,7 @@ export class OpenSshAdapter implements RemoteAdapter {
     throw new AppError('Frontend file access is scoped to configured log directories.', 403, 'PATH_DENIED');
   }
 
-  private async execute(server: ServerId, script: string, args: string[], outputLimit: number, options: RemoteRunOptions = {}, login = false) {
+  private async execute(server: ServerId, script: string, args: string[], outputLimit: number, options: Pick<SshRequest, 'signal' | 'onOutput' | 'input'> = {}, login = false) {
     const config = this.server(server);
     if (this.inflight >= 4) throw new AppError('All SSH execution slots are busy. Try again after an active operation completes.', 429, 'SSH_BUSY');
     const remote = [login ? 'sh -l' : 'sh', '-c', quotePosixWord(script), 'bancs-studio', ...args.map(quotePosixWord)].join(' ');
@@ -378,13 +457,13 @@ export class OpenSshAdapter implements RemoteAdapter {
     const config = this.server(server);
     const commands = actions.map((action) => approvedExecutable(config, action) ?? '');
     const args = [resolveRemotePath(config, config.home), ...utilities, '--', ...commands];
-    const result = await this.execute(server, diagnosticScript, args, 64 * 1024);
+    const result = await this.execute(server, diagnosticScript, args, 64 * 1024, {}, config.profile === 'login');
     checkTransport(result);
     const { fields, rest } = nulFields(result.stdout);
     if (rest.length || fields.length !== utilities.length + actions.length + 3) protocol('Remote diagnostics returned an unexpected response.');
     const [platform, homeAccessible, procAvailable, ...checks] = fields.map((field) => field.toString('utf8'));
     const notes = ['Remote utility detection checks presence. Read operations also verify framing and compatible GNU options at execution time.',
-      'Live file replacement requires a validated metadata-preservation procedure.',
+      'D1 replacement requires approved plain-file write roots and GNU/Linux metadata checks. Verify the filesystem policy with your administrator.',
       `Configured transfer: ${config.transfer}. Bounded inspections use SSH streams.`];
     if (procAvailable !== '1') notes.push('Remote path verification requires a Linux /proc file descriptor view.');
     return { mode: this.mode, server, connected: true, platform, homeAccessible: homeAccessible === '1',
@@ -396,9 +475,48 @@ export class OpenSshAdapter implements RemoteAdapter {
     return searchRemote(this, server, path, query, signal);
   }
 
-  async replace(server: ServerId, _path: string, _candidate: Buffer, _expected: Replacement): Promise<RemoteEntry> {
-    requireCapability(this.config, server, 'remote.push');
-    throw new AppError('Live replacement requires a validated server-specific ACL, attribute, and atomic-rename workflow.', 501, 'REMOTE_UNSUPPORTED');
+  private replacementArgs(server: ServerId, requested: string, expected: Replacement) {
+    const profile = this.server(server);
+    const path = resolveRemotePath(profile, requested);
+    const runtime = [...profile.logRoots, profile.aliases.spool, profile.aliases.out, profile.aliases.data, profile.aliases.file];
+    if (!profile.plainFileWriteRoots?.some(root => path !== root && isWithin(root, path)) || runtime.some(root => root && isWithin(root, path))) {
+      throw new AppError('The file is outside the approved D1 source publishing directories.', 403, 'PATH_DENIED');
+    }
+    const entry = expected.entry;
+    if (entry.path !== path || entry.type !== 'file' || entry.links !== 1 || !entry.permissions || !/^[0-7]{1,3}$/.test(entry.permissions)
+      || (parseInt(entry.permissions, 8) & 0o022) !== 0 || !entry.owner || !entry.group || !/^[a-f0-9]{64}$/.test(expected.hash)) {
+      throw new AppError('Replacement requires a complete reviewed, single-link regular file writable only by its owner.', 409, 'REPLACEMENT_DENIED');
+    }
+    return [posix.dirname(path), posix.basename(path), expected.hash, entry.permissions, entry.owner, entry.group];
+  }
+
+  async verifyReplacement(server: ServerId, path: string, expected: Replacement) {
+    requireCapability({ ...this.config, storageApproved: this.liveEnabled() }, server, 'remote.read');
+    const result = await this.execute(server, checkReplacement, this.replacementArgs(server, path, expected), 64 * 1024);
+    checkTransport(result);
+  }
+
+  async replace(server: ServerId, path: string, candidate: Buffer, expected: Replacement): Promise<RemoteEntry> {
+    requireCapability({ ...this.config, storageApproved: this.liveEnabled() }, server, 'remote.push');
+    if (candidate.length > this.server(server).maxBytes) throw new AppError('The candidate exceeds the transfer limit.', 413, 'SIZE_LIMIT');
+    const digest = createHash('sha256').update(candidate).digest('hex');
+    const args = [...this.replacementArgs(server, path, expected), digest];
+    let result: SshResult;
+    try {
+      result = await this.execute(server, replacementScript, args, 64 * 1024, { input: candidate });
+    } catch (error) {
+      if (error instanceof AppError && ['SSH_BUSY', 'CAPABILITY_DISABLED', 'SSH_LAUNCH'].includes(error.code)) throw error;
+      throw new AppError('The transfer was interrupted. Reconcile the remote revision.', 409, 'PUSH_OUTCOME_UNKNOWN');
+    }
+    if (result.exitCode === 71 && /^BANCS_STUDIO:\w+$/mu.test(result.stderr.toString('utf8'))) checkTransport(result);
+    try {
+      checkTransport(result);
+      const verified = statResponse(result.stdout, path);
+      if (verified.rest.length || verified.entry.type !== 'file' || verified.entry.size !== candidate.length) protocol('Incomplete replacement record.');
+      return verified.entry;
+    } catch {
+      throw new AppError('The server did not confirm replacement. Reconcile the remote revision.', 409, 'PUSH_OUTCOME_UNKNOWN');
+    }
   }
 
   async run(server: ServerId, action: RemoteAction, options: RemoteRunOptions = {}): Promise<RemoteRunResult> {
@@ -408,7 +526,7 @@ export class OpenSshAdapter implements RemoteAdapter {
       compile: 'compiler.execute', db2: 'sql.read', batch: 'batch.execute', restart: 'backend.restart',
       frontendStart: 'frontend.start', status: server === 'd1fe' || server === 'd2fe' ? 'frontend.status' : 'remote.list',
     };
-    requireCapability(this.config, server, caps[action]);
+    requireCapability({ ...this.config, storageApproved: this.liveEnabled() }, server, caps[action]);
     let args = options.args ?? [];
     let input = options.input;
     const cwd = resolveRemotePath(config, options.cwd ?? config.home);

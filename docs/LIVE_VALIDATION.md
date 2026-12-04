@@ -20,16 +20,16 @@ The project is exercised with synthetic fixtures and mocked process streams. Thi
 - [ ] If authorized for a disposable source, validate compiler cwd, profile initialization, exit codes, diagnostics and compile artifacts. Confirm a zero return status from the wrapper can be interpreted reliably before relying on it as a build result.
 - [ ] If authorized for an approved synthetic CAT job, validate file eligibility, working directory, wrapper exit status, durable job ID and spool/sysout generation. Verify that unrelated files are displayed as candidate outputs and use established job evidence to confirm ownership.
 - [ ] Verify frontend health reports against the approved application check and confirm configured log roots. Validate bounded preview behavior with rotation, truncation, file deletion and connection loss using expendable fixtures. Validate application startup only when already authorized for that environment and action.
-- [ ] Review the D1 restart wrapper, the shared-service warning, the written reason and confirmation requirements with the team. Test the review path in simulation. Run a live restart only as part of an authorized operational change. Use a separate approved health check after that change.
+- [ ] Review the D1 restart wrapper, the shared-service warning, the written reason and confirmation requirements with the team. The automated operation tests exercise the review path with fixtures. Run a live restart only as part of an authorized operational change. Use a separate approved health check after that change.
 
 ## 3. Requirements before enabling gated live features
 
 ### Live file replacement and rollback
 
-- [ ] Obtain authorization for an isolated disposable file on D1. Confirm SFTP or legacy SCP compatibility with approved OpenSSH settings and the binary preservation of the selected transfer protocol.
-- [ ] Establish a remote replacement procedure that preserves owner, group, permissions, ACLs, extended attributes and required platform protections. Verify staged file placement and same-filesystem atomic rename semantics. Account for hard links and path changes.
+- [ ] Obtain authorization for an isolated disposable file on D1. Confirm binary preservation over OpenSSH stdin and the availability of the GNU/Linux utilities in the Windows setup guide.
+- [ ] Validate owner, group and mode preservation on a plain file. Confirm files carrying ACLs, special attributes, project IDs or extra links are refused. Confirm that the account can identify all metadata relevant to the approved directory. Verify staged file placement and same-filesystem atomic rename semantics. Account for hard links and path changes.
 - [ ] Agree on shared-writer coordination and test concurrent remote edits, transfer interruption, temporary checksum mismatch, post-replacement read failure and connection loss after replacement. Verify how ambiguous outcomes and temporary files are inspected without retries or accidental overwrites.
-- [ ] Revalidate the adapter integration after implementing that site-specific procedure. Use only disposable files to exercise live writes and rollback.
+- [ ] Revalidate the integration if the SSH profile, filesystem or directory policy changes. Use only disposable files to exercise live writes and rollback.
 
 ### Live DB2 mutations and persistent sessions
 

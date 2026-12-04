@@ -1,3 +1,5 @@
+import { defaultConfig } from '../shared/config.js';
+import { fixtureStudio } from './fixture.js';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -16,7 +18,7 @@ const origin = `http://${host}`;
 
 async function setup(transport?: SshTransport) {
   const vault = await mkdtemp(join(tmpdir(), 'bancs-api-'));
-  const studio = await createStudio(await Settings.load(vault), host, transport);
+  const studio = transport ? await createStudio(await Settings.load(vault), host, transport) : await fixtureStudio(vault, host);
   studio.app.use(apiErrors);
   const http = request(studio.app);
   return {
@@ -39,7 +41,7 @@ async function setup(transport?: SshTransport) {
 }
 
 describe('authenticated loopback API', () => {
-  test('switches to the existing D1 alias, checks out and edits its source, and restores simulation', async () => {
+  test('opens the existing D1 alias after storage approval and retries a failed connection', async () => {
     const file = Buffer.from('       IDENTIFICATION DIVISION.\n');
     const fields = (...values: string[]) => Buffer.from(values.join('\0') + '\0');
     let available = false;
@@ -51,23 +53,51 @@ describe('authenticated loopback API', () => {
           : Buffer.concat([fields('81a0', String(file.length), '1700000000', '640', '1000', '1000', '1'), file]) };
     });
     try {
-      const { post, get, cookie } = await context.login();
-      await post('/api/environment', { environment: 'd1be' }).expect(502);
-      expect((await get('/api/config')).body.mode).toBe('simulation');
+      const { post: live, get } = await context.login();
+      expect((await get('/api/config')).body.mode).toBe('development');
+      await live('/api/files/list', { server: 'd1be', path: 'src' }).expect(403);
+      await live('/api/config/approve-storage', {}).expect(200);
+      await live('/api/files/list', { server: 'd1be', path: 'src' }).expect(502);
       available = true;
-      await post('/api/environment', { environment: 'd1be' }).expect(200);
-      await post('/api/files/list', { server: 'd1be', path: 'src' }).expect(403);
-      const csrf = (await get('/api/session')).body.csrf;
-      const live = (path: string, body: object) => context.httpRequests.post(path).set('Host', host).set('Origin', origin)
-        .set('Cookie', cookie).set('X-BaNCS-CSRF', csrf).send(body);
+      await live('/api/files/list', { server: 'd1be', path: 'src' }).expect(200);
+      available = false;
+      await live('/api/files/list', { server: 'd1be', path: 'src', refresh: true }).expect(502);
+      available = true;
+      await live('/api/config/enable-source-publishing', { path: '/outside' }).expect(409);
+      const staged = await live('/api/config/enable-source-publishing', { path: '/fns/d1/r/src' }).expect(200);
+      expect(staged.body.availability.d1be).not.toContain('remote.push');
+      const restarted = await Settings.load(context.vault);
+      expect(restarted.describe().availability.d1be).toContain('remote.push');
+      expect(restarted.describe().availability.d2be).not.toContain('remote.push');
+      expect(restarted.current().servers.d1be.plainFileWriteRoots).toEqual(['/fns/d1/r/src']);
       const checkout = await live('/api/workspace/checkout', { server: 'd1be', path: 'src/OFFICE.cbl' }).expect(200);
       const id = checkout.body.id;
       const detail = await live('/api/workspace/detail', { id }).expect(200);
       await live('/api/workspace/save', { id, text: detail.body.text + '      * edit', expectedHash: detail.body.localHash }).expect(200);
       expect((await Settings.load(context.vault)).current().mode).toBe('development');
-      await live('/api/environment', { environment: 'simulation' }).expect(200);
-      expect((await get('/api/workspace')).body).toHaveLength(0);
+      await live('/api/environment', { environment: 'simulation' }).expect(404);
+      expect((await get('/api/workspace')).body).toHaveLength(1);
     } finally { await context.dispose(); }
+  });
+
+  test('upgrades an older vault while preserving its profiles and staged settings', async () => {
+    const vault = await mkdtemp(join(tmpdir(), 'bancs-upgrade-'));
+    try {
+      const legacy = defaultConfig();
+      legacy.mode = 'simulation';
+      legacy.servers.d1be.alias = 'office-d1';
+      await writeFile(join(vault, 'config.json'), JSON.stringify(legacy));
+      const settings = await Settings.load(vault);
+      expect(settings.current()).toMatchObject({ mode: 'development', storageApproved: false, servers: { d1be: { alias: 'office-d1' } } });
+      await settings.updateAlias({ server: 'd1be', name: 'work', path: '/fns/d1/r/src' });
+      await settings.approveStorage();
+      expect(settings.current().servers.d1be.aliases.work).toBeUndefined();
+      expect(settings.describe().availability.d2be).not.toContain('workspace.edit');
+      await expect(settings.update({ mode: 'simulation', storageApproved: true, enabled: [] })).rejects.toThrow();
+      const restarted = await Settings.load(vault);
+      expect(restarted.current().storageApproved).toBe(true);
+      expect(restarted.current().servers.d1be.aliases.work).toBe('/fns/d1/r/src');
+    } finally { await rm(vault, { recursive: true, force: true }); }
   });
 
   test('recovers a legacy lock and a force-terminated owner without manual cleanup', async () => {
@@ -160,7 +190,7 @@ describe('authenticated loopback API', () => {
     finally { await release(); await rm(path, { recursive: true, force: true }); }
   });
 
-  test('validates and stages shortcuts, and keeps scenario injection inside simulation', async () => {
+  test('stages shortcuts, clears schema data and rejects the retired scenario endpoint', async () => {
     const context = await setup();
     try {
       const { post, get } = await context.login();
@@ -169,8 +199,7 @@ describe('authenticated loopback API', () => {
       expect(config.body.pendingAliases.d1be.scratch).toBe('/fns/d1/r/src');
       expect(config.body.servers.d1be.aliases.scratch).toBeUndefined();
       expect(config.body.requiresRestart).toBe(true);
-      await post('/api/simulation/scenario', { scenario: 'authentication-failure' }).expect(200);
-      await post('/api/diagnostics/remote', { server: 'd1be' }).expect(502);
+      await post('/api/simulation/scenario', { scenario: 'authentication-failure' }).expect(404);
       await post('/api/diagnostics/remote', { server: 'd1be' }).expect(200);
       const schema = await post('/api/schema/sync', { server: 'd1be' }).expect(200);
       expect(schema.body.entries.length).toBeGreaterThan(0);
@@ -196,7 +225,7 @@ describe('authenticated loopback API', () => {
       const action = (route: string, payload: object) => calls.post(route).set('Host', host).set('Origin', origin)
         .set('Cookie', auth.headers['set-cookie'][0].split(';')[0]).set('X-BaNCS-CSRF', auth.body.csrf).send(payload);
       try {
-        await action('/api/simulation/scenario', { scenario: 'authentication-failure' }).expect(403);
+        await action('/api/simulation/scenario', { scenario: 'authentication-failure' }).expect(404);
         await action('/api/config/disable-live', {}).expect(200);
         await action('/api/diagnostics/remote', { server: 'd1be' }).expect(403);
         await action('/api/files/list', { server: 'd1be', path: 'src' }).expect(403);

@@ -1,6 +1,6 @@
 {
-  "mode": "simulation",
-  "enabled": [],
+  "mode": "development",
+  "enabled": ["remote.list", "remote.read", "remote.search", "remote.download", "workspace.checkout", "workspace.edit", "logs.read"],
   "storageApproved": false,
   "retention": {
     "schemaIndex": true,
@@ -9,6 +9,7 @@
   "servers": {
     "d1be": {
       "alias": "d1be",
+      "commands": { "compile": "compilecob", "restart": "ks" },
       "name": "D1 Backend",
       "root": "/fns/d1/r",
       "home": "/fns/d1/r/home",

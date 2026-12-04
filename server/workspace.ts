@@ -122,6 +122,14 @@ function hasCode(error: unknown, code: string): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === code;
 }
 
+async function readInBatches<T, R>(items: T[], read: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  for (let index = 0; index < items.length; index += 4) {
+    results.push(...await Promise.all(items.slice(index, index + 4).map(read)));
+  }
+  return results;
+}
+
 function displayOperation(operation: PushOperation) {
   const {
     id, fileId, server, path: target, state, kind, scope, checkedAt, expiresAt, description, changeSetId,
@@ -216,55 +224,54 @@ export class Workspace {
   }
 
   async init() {
-    for (const scope of ['simulation', 'live'] as const) {
-      const workspaceDir = this.at(scope, 'workspace');
-      for (const folder of ['workspace', 'manifest', 'baseline', 'local-revisions', 'history', 'pending-pushes']) {
-        await mkdir(this.at(scope, folder), { recursive: true });
-      }
-      const settings = path.join(workspaceDir, '.vscode', 'settings.json');
-      if (!await readJson<object | null>(settings, null)) {
-        await writeJson(settings, {
-          'editor.formatOnSave': false,
-          'editor.formatOnPaste': false,
-          'editor.trimAutoWhitespace': false,
-          'editor.detectIndentation': false,
-          'editor.insertSpaces': false,
-          'files.trimTrailingWhitespace': false,
-          'files.insertFinalNewline': false,
-          'files.trimFinalNewlines': false,
-          'editor.rulers': [6, 7, 11, 72, 80],
-        });
-      }
-      for (const op of await this.operationsRaw(scope)) {
-        if (op.state === 'prepared') {
-          await this.setOperation(scope, { ...op, state: 'expired', error: 'Review expired when the application restarted.' });
-          await this.removeSnapshots(scope, op);
-        } else if (op.state === 'replacing' || op.state === 'verified') {
-          await this.setOperation(scope, { ...op, state: 'unknown', error: 'A transfer was interrupted before its local journal was finalized.' });
-        }
-      }
-      for (const file of await this.entries(scope)) {
-        const bytes = await this.readWorking(scope, file).catch(() => null);
-        this.observed.set(`${scope}:${file.id}`, bytes ? sha256(bytes) : null);
-      }
-      const watcher = watch(workspaceDir, { recursive: true }, (_event, filename) => {
-        const id = filename?.toString().split(/[/\\]/u)[0];
-        if (!id || !hexId.test(id)) return;
-        const key = `${scope}:${id}`;
-        const existing = this.pending.get(key);
-        if (existing) clearTimeout(existing);
-        this.pending.set(key, setTimeout(() => {
-          this.pending.delete(key);
-          void this.observe(scope, id).catch((error: unknown) => {
-            this.emit({ type: 'WORKSPACE_UPDATED', id, scope, error: error instanceof Error ? error.message : 'Workspace scan failed.' });
-          });
-        }, 450));
-      });
-      watcher.on('error', (error) => {
-        this.emit({ type: 'WORKSPACE_UPDATED', scope, error: `File watcher: ${error.message}` });
-      });
-      this.watches.push(watcher);
+    const scope = this.scope();
+    const workspaceDir = this.at(scope, 'workspace');
+    for (const folder of ['workspace', 'manifest', 'baseline', 'local-revisions', 'history', 'pending-pushes']) {
+      await mkdir(this.at(scope, folder), { recursive: true });
     }
+    const settings = path.join(workspaceDir, '.vscode', 'settings.json');
+    if (!await readJson<object | null>(settings, null)) {
+      await writeJson(settings, {
+        'editor.formatOnSave': false,
+        'editor.formatOnPaste': false,
+        'editor.trimAutoWhitespace': false,
+        'editor.detectIndentation': false,
+        'editor.insertSpaces': false,
+        'files.trimTrailingWhitespace': false,
+        'files.insertFinalNewline': false,
+        'files.trimFinalNewlines': false,
+        'editor.rulers': [6, 7, 11, 72, 80],
+      });
+    }
+    for (const op of await this.operationsRaw(scope)) {
+      if (op.state === 'prepared') {
+        await this.setOperation(scope, { ...op, state: 'expired', error: 'Review expired when the application restarted.' });
+        await this.removeSnapshots(scope, op);
+      } else if (op.state === 'replacing' || op.state === 'verified') {
+        await this.setOperation(scope, { ...op, state: 'unknown', error: 'A transfer was interrupted before its local journal was finalized.' });
+      }
+    }
+    for (const file of await this.entries(scope)) {
+      const bytes = await this.readWorking(scope, file).catch(() => null);
+      this.observed.set(`${scope}:${file.id}`, bytes ? sha256(bytes) : null);
+    }
+    const watcher = watch(workspaceDir, { recursive: true }, (_event, filename) => {
+      const id = filename?.toString().split(/[/\\]/u)[0];
+      if (!id || !hexId.test(id)) return;
+      const key = `${scope}:${id}`;
+      const existing = this.pending.get(key);
+      if (existing) clearTimeout(existing);
+      this.pending.set(key, setTimeout(() => {
+        this.pending.delete(key);
+        void this.observe(scope, id).catch((error: unknown) => {
+          this.emit({ type: 'WORKSPACE_UPDATED', id, scope, error: error instanceof Error ? error.message : 'Workspace scan failed.' });
+        });
+      }, 450));
+    });
+    watcher.on('error', (error) => {
+      this.emit({ type: 'WORKSPACE_UPDATED', scope, error: `File watcher: ${error.message}` });
+    });
+    this.watches.push(watcher);
   }
 
   async close() {
@@ -277,14 +284,15 @@ export class Workspace {
 
   private async manifests<T>(directory: string): Promise<T[]> {
     const names = await readdir(directory);
-    const entries: (T | null)[] = await Promise.all(names.filter((name) => name.endsWith('.json')).map(
+    const entries: (T | null)[] = await readInBatches(names.filter((name) => name.endsWith('.json')),
       (name) => readJson<T | null>(path.join(directory, name), null),
-    ));
+    );
     return entries.filter((value): value is T => value !== null);
   }
 
-  private entries(scope: Scope): Promise<Checkout[]> {
-    return this.manifests(this.at(scope, 'manifest'));
+  private async entries(scope: Scope): Promise<Checkout[]> {
+    const names = await readdir(this.at(scope, 'manifest'));
+    return readInBatches(names.filter(name => name.endsWith('.json')), name => this.file(scope, name.slice(0, -5)));
   }
 
   private async file(scope: Scope, id: string): Promise<Checkout> {
@@ -483,8 +491,7 @@ export class Workspace {
     const scope = this.scope();
     this.ensure(scope, 'workspace.checkout');
     const [sets, operations] = await Promise.all([this.listChangeSets(), this.operationsRaw(scope)]);
-    return Promise.all((await this.entries(scope)).map(async (record) => {
-      const file = await this.file(scope, record.id);
+    return readInBatches(await this.entries(scope), async file => {
       const localPath = this.localPath(scope, file);
       try {
         const baseline = await this.baseline(scope, file);
@@ -503,7 +510,7 @@ export class Workspace {
       } catch (error) {
         return { ...file, localPath, status: 'RECOVERY_REQUIRED', error: error instanceof Error ? error.message : 'Cannot read the working copy.' };
       }
-    }));
+    });
   }
 
   async detail(id: string, fresh = false) {
@@ -514,7 +521,7 @@ export class Workspace {
     const local = await this.readWorking(scope, file);
     const baselineHash = sha256(baseline);
     const localHash = local ? sha256(local) : null;
-    const base = { ...file, localPath: this.localPath(scope, file), baselineHash, localHash };
+    const base = { ...file, byteSize: local?.length, localPath: this.localPath(scope, file), baselineHash, localHash };
     if (!local) return { ...base, status: 'LOCAL_MISSING' };
     let source;
     try {
@@ -643,6 +650,9 @@ export class Workspace {
     return this.locked(scope, id, async () => {
       const file = await this.file(scope, id);
       editablePath(config, file.path);
+      if (scope === 'live' && !config.servers.d1be.plainFileWriteRoots?.some(root => root !== file.path && isWithin(root, file.path))) {
+        throw new AppError('Select a file in an approved publishing directory.', 403, 'PATH_DENIED');
+      }
       const operations = await this.requireClear(scope, file);
       if (options.changeSetId) {
         const set = await this.changeSet(scope, options.changeSetId);
@@ -677,6 +687,7 @@ export class Workspace {
       if (remote.entry.links !== undefined && remote.entry.links !== 1) {
         throw new AppError('Replacing this file would break a hard link.', 409, 'UNSAFE_METADATA');
       }
+      await this.adapter().verifyReplacement?.(file.server, file.path, { hash: priorHash, entry: remote.entry });
       if (this.configDigest(this.ensure(scope, capability)) !== configDigest) {
         throw new AppError('Security configuration changed during review. Start a fresh review.', 409, 'CONFIG_CHANGED');
       }
@@ -902,6 +913,7 @@ export class Workspace {
       const remote = validateRemoteRead(await this.readRemote(scope, file.server, operation.path), operation.path);
       const observed = sha256(remote.bytes);
       if (matchingMetadata(operation.originalEntry, remote.entry)) {
+        await this.adapter().verifyReplacement?.(file.server, file.path, { hash: observed, entry: remote.entry });
         if (observed === operation.candidateHash) {
           const candidate = await this.candidate(scope, operation, 'pushed-after');
           await this.candidate(scope, operation, 'server-before');

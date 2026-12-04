@@ -13,6 +13,7 @@
     "start": "node dist/server/index.js --open",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:office": "node scripts/smoke-office.mjs",
     "test:browser": "tsx scripts/smoke.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.server.json",
     "lint": "eslint .",
@@ -20,10 +21,11 @@
   },
   "dependencies": {
     "diff": "^8.0.2",
+    "dompurify": "3.5.1",
     "express": "^5.2.1",
     "iconv-lite": "^0.7.2",
     "lucide-react": "^0.577.0",
-    "monaco-editor": "^0.55.1",
+    "monaco-editor": "^0.58.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "ws": "^8.19.0",
@@ -46,6 +48,11 @@
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.56.0",
     "vite": "^7.3.1",
-    "vitest": "^3.2.6"
+    "vitest": "^4.1.12"
+  },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "$dompurify"
+    }
   }
 }
